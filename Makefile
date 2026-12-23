@@ -11,7 +11,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 TARGET      := megabonk_nx
 APP_TITLE   := Megabonk
 APP_AUTHOR  := Bánh Mì
-APP_VERSION := 1.0
+APP_VERSION := 1.0.1
 APP_ICON    := ../../resources/icon_256.jpg
 export APP_TITLE APP_AUTHOR APP_VERSION APP_ICON
 BUILD    := temp/build

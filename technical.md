@@ -531,3 +531,22 @@ nouveau/horizon: VA teardown free 0x1ffff80000 failed: 0x195c; quarantining VA r
 - `megabonk_nx/logs/`: **`0` file** (không tạo `megabonk_nx.log`, `perf.log`, `stall.log`, `crash.log`, `pgo_data/`).
 - Screenshot [ryujinx_gles3_run11_60s.png](file:///e:/!port/Megabonk/temp/ryujinx_gles3_run11_60s.png): sáng rõ, `60 FPS` xanh lá nét góc trái không nền, `1072×603` chuẩn tỷ lệ.
 - Log Ryujinx (`temp/ryujinx_gles3_run11_emu.log`): **`0` lỗi `|E|`**.
+
+---
+
+## 16. Release `v1.0.1` — Tự động tạo `base.apk` pure-`ZIP_STORED` & nâng cấp `boot.config` trên Switch
+
+### 16.1. Lý do & thiết kế (`source/mb_baseapk.{h,c}`)
+- Không phân phối `base.apk` (`19.08 MB`) trong GitHub Release vì chứa trực tiếp dữ liệu game/Unity bản quyền (`global-metadata.dat`, `globalgamemanagers*`, `unity default resources`).
+- Thay vào đó, `megabonk_nx.nro` `v1.0.1` tích hợp **`mb_ensure_base_apk(DATA_ROOT)`** chạy ngay sau `check_data()` (lúc `FastLoad` CPU boost đang bật, trước `load_module`):
+  1. **Tự nâng cấp `assets/bin/Data/boot.config`**: kiểm tra có đủ `background-job-worker-count=` và `gfx-threading-mode=1`; nếu thiếu hoặc chưa có file thì ghi bản chuẩn MT GLES3 `271 B` (`gfx-disable-mt-rendering=0`, `gfx-threading-mode=1`, `gfx-enable-gfx-jobs=1`, `gc-max-time-slice=3`, `background-job-worker-count=4`).
+  2. **Fast-path validator (`is_valid_base_apk`)**: ở các lần mở sau (`!boot_cfg_updated`), chỉ đọc 22-byte EOCD + Central Directory để xác nhận pure `ZIP_STORED` (method `0`), `comp_size == uncomp_size`, có `global-metadata.dat` và `boot.config` đúng kích thước (< 1 ms, không rebuild lại).
+  3. **Atomic pure `ZIP_STORED` builder**: duyệt đệ quy `assets/` (bỏ qua `._*`, `assets/dexopt`, `assets/openbonk-diagnostic`, `assets/openbonk-migrations`, `*.obb`), sắp xếp đường dẫn ổn định, dùng `zlib` `crc32` (buffer `128 KB`), ghi ra `base.apk.tmp`, kiểm tra `fflush`/`fclose`, đổi tên nguyên tử thành `base.apk` rồi `fsdevCommitDevice("sdmc")`.
+- `source/main.c`: bỏ bắt buộc `assets/bin/Data/boot.config` khỏi `check_data()` và cập nhật hướng dẫn lỗi khi thiếu dữ liệu; `Makefile`: `APP_VERSION := 1.0.1`.
+
+### 16.2. Build & Xác minh Ryujinx Run #12 (`v1.0.1`)
+- **Build**: `make clean && make PGO=use -j4` bằng profile Switch thật (`temp/pgo_data/`, `34/34` `.gcda`) → `megabonk_nx.nro` (**`7,314,273 B` / `6.98 MB`**), NACP `Title='Megabonk'`, `Author='Bánh Mì'`, `Version='1.0.1'`, **`0` symbol `__gcov_init`/`__gcov_dump`/`__gcov_reset`/`__wrap_fopen`**.
+- **Ryujinx Run #12** (`temp/ryujinx_v101_emu.log`, khởi chạy từ trạng thái **xóa `base.apk` + khôi phục `boot.config` gốc `199 B`** trích từ `OpenBonk 0.1.45.apk`):
+  - Tự nâng cấp `assets/bin/Data/boot.config`: `199 B → 271 B` (`background-job-worker-count=4`, `gfx-threading-mode=1`).
+  - Tự đóng gói `base.apk`: **`19,082,453 B`** (**khớp đúng từng byte** với bản Python `stage_sd.ps1`!), `19` entries, `0` non-stored (`ZIP_STORED` 100%), `zipfile.testzip() == None`, `boot.config` trong `base.apk` khớp 100% file rời, SHA-256 `600AA1C309332C14F498198EABCE19974E903246032D4D49087F1D638D86B913`.
+  - Unity load `base.apk` & shader compile OK (`00:00:49.753`), `FastLoad OFF` (`00:00:53.484`), **`LOGS_COUNT=0`**, **`EMU_ERR_LINES=0`**.

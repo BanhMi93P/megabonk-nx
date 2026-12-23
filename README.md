@@ -9,9 +9,9 @@
 > Compatibility loader / wrapper for running **Megabonk** (from the unofficial **OpenBonk `0.1.45-beta` Android `arm64-v8a`** Unity `2023.2.22f1` / IL2CPP v29 / OpenGL ES 3 build via `switch-mesa`) on **Nintendo Switch** (Atmosphère CFW).
 >
 > - **Author / Maintainer:** [Bánh Mì (BanhMi93P)](https://github.com/BanhMi93P)
-> - **Release Version:** `1.0`
-> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.zip` / `megabonk_nx.nro`)](https://github.com/BanhMi93P/megabonk-nx/releases)
-> - **Current Status:** `v1.0` — Boots cleanly into `MainMenu` and `GeneratedMap` (`MapForest`) with **100% default in-game graphics**, **`1072×603`** default render resolution (`vsync=0`), **multi-threaded GLES3** (`UnityGfxDeviceWorker` pinned to dedicated **Core 1**), **3-core fast ETC2/EAC decoder** (`719 ms` for `175.76 MPix` on Switch hardware, bit-exact verified), **64-bit L1D GPU arena** (`480 MB`), **`23/23` `64 MB` allocator region patch**, **Switch-trained `-O3` + 2-Pass GCC 16.1.0 PGO** (`10,585` frames of real Switch heavy-3D combat), **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash). Tested **7 minutes / `10,585` frames, `0` crashes** (`46–54 FPS` `MainMenu`, `37–54 FPS` early/mid gameplay, `23–34 FPS` steady combat at stock `1020/307/1331 MHz` even during PGO instrumentation).
+> - **Release Version:** `1.0.1`
+> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.1.zip` / `megabonk_nx.nro`)](https://github.com/BanhMi93P/megabonk-nx/releases)
+> - **Current Status:** `v1.0.1` — **Auto-generates pure `ZIP_STORED` `base.apk` & upgrades `assets/bin/Data/boot.config` directly on the Switch on first launch (no Python or PowerShell required!)**. Boots cleanly into `MainMenu` and `GeneratedMap` (`MapForest`) with **100% default in-game graphics**, **`1072×603`** default render resolution (`vsync=0`), **multi-threaded GLES3** (`UnityGfxDeviceWorker` pinned to dedicated **Core 1**), **3-core fast ETC2/EAC decoder** (`719 ms` for `175.76 MPix` on Switch hardware, bit-exact verified), **64-bit L1D GPU arena** (`480 MB`), **`23/23` `64 MB` allocator region patch**, **Switch-trained `-O3` + 2-Pass GCC 16.1.0 PGO** (`10,585` frames of real Switch heavy-3D combat), **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash). Tested **7 minutes / `10,585` frames, `0` crashes** (`46–54 FPS` `MainMenu`, `37–54 FPS` early/mid gameplay, `23–34 FPS` steady combat at stock `1020/307/1331 MHz` even during PGO instrumentation).
 
 ---
 
@@ -36,10 +36,22 @@ This port combines the **latest bug-fix runtime binaries/assets** from **`OpenBo
    - **Where to download:** **APKVision** (search for `OpenBonk v0.1.37 APKVision`)
    - **Provides:** `assets/main.39.com.megabonk.nativeport.splittest.obb` (`374,365,435 B` / `356.83 MB`, **SHA-256:** `5e57197c6ed213095b3dc66fb518b9d1cfd6318d8961baed50a7a187383e445d` — verified **byte-identical** to `0.1.45`'s expected OBB!).
 
-> **Important:** Other APK versions or 32-bit `armeabi-v7a` builds have different `libunity.so` / `libil2cpp.so` offsets and are **not supported**. `tools/stage_sd.ps1` automatically discards APKVision wrapper libs (`libAPKVISION.so`, `libstub.so`) and unused Android launcher/migration files.
+> **Important:** Other APK versions or 32-bit `armeabi-v7a` builds have different `libunity.so` / `libil2cpp.so` offsets and are **not supported**. Both `megabonk_nx.nro` `v1.0.1` and `tools/stage_sd.ps1` automatically skip unused Android launcher/migration folders (`assets/dexopt/`, `assets/openbonk-diagnostic/`, `assets/openbonk-migrations/`) and `*.obb` files when building `base.apk`.
 
-### Option A — Automated Staging Script (Recommended, Windows PowerShell)
-Requires **Windows PowerShell 5.1+** and **Python 3** (used to write a true pure-`STORED` method-0 `base.apk`, since .NET Framework `NoCompression` writes method-8 DEFLATE):
+### Option A — Simple Manual Extraction (Recommended — No Python or PowerShell Required!)
+Using **7-Zip**, **WinRAR**, or any archive manager on PC/phone, simply copy the extracted files directly to `sdmc:/switch/megabonk_nx/`:
+- From **`OpenBonk 0.1.45.apk`**:
+  - `lib/arm64-v8a/libunity.so` → `sdmc:/switch/megabonk_nx/libunity.so`
+  - `lib/arm64-v8a/libil2cpp.so` → `sdmc:/switch/megabonk_nx/libil2cpp.so`
+  - `lib/arm64-v8a/libmegabonk_lua.so` → `sdmc:/switch/megabonk_nx/libmegabonk_lua.so` (optional, for Lua mods)
+  - `assets/` folder → `sdmc:/switch/megabonk_nx/assets/`
+- From **`OpenBonk-v0.1.37-beta-full-apkvision.apk`**:
+  - `assets/main.39.com.megabonk.nativeport.splittest.obb` → `sdmc:/switch/megabonk_nx/obb/main.39.com.megabonk.nativeport.splittest.obb`
+
+> **No manual `base.apk` needed!** On first launch, **`megabonk_nx.nro` `v1.0.1`** automatically upgrades `assets/bin/Data/boot.config` for multi-threaded GLES3 and builds the required **pure `ZIP_STORED` (method 0) `base.apk`** (`~18.2 MB`) directly on your Switch SD card in `< 1s` (atomically via `base.apk.tmp`, skipping `assets/dexopt/`, `assets/openbonk-*`, and `*.obb`). Subsequent launches validate the existing `base.apk` in `< 1 ms` and skip rebuilding.
+
+### Option B — Automated Staging Script (Optional, Windows PowerShell)
+Requires **Windows PowerShell 5.1+** and **Python 3** (used to write a pure-`STORED` method-0 `base.apk` ahead of time on PC):
 
 ```powershell
 .\tools\stage_sd.ps1 -FixApkPath "C:\path\to\OpenBonk 0.1.45.apk" -DataApkPath "C:\path\to\OpenBonk-v0.1.37-beta-full-apkvision.apk"
@@ -52,20 +64,11 @@ This script automatically:
 4. Extracts and **SHA-256 verifies** `obb/main.39.com.megabonk.nativeport.splittest.obb`.
 5. Creates `files/`, `cache/`, `shader_cache/`, `logs/`, and default Release `config.txt`.
 
-### Option B — Manual File List
-- From **`OpenBonk 0.1.45.apk`**:
-  - `lib/arm64-v8a/libunity.so`
-  - `lib/arm64-v8a/libil2cpp.so`
-  - `lib/arm64-v8a/libmegabonk_lua.so` (optional Lua mods)
-  - `assets/*` (excluding `assets/dexopt/`, `assets/openbonk-diagnostic/`, `assets/openbonk-migrations/`) repacked as a **pure `ZIP_STORED` (method 0)** `base.apk`, with loose `assets/bin/Data/boot.config`.
-- From **`OpenBonk-v0.1.37-beta-full-apkvision.apk`**:
-  - `assets/main.39.com.megabonk.nativeport.splittest.obb` → `obb/main.39.com.megabonk.nativeport.splittest.obb`.
-
 ---
 
 ## 2. Nintendo Switch SD Card Directory Structure
 
-Download `megabonk_nx-v1.0.zip` (extract directly to `sdmc:/`) or `megabonk_nx.nro` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the staged game files so your SD card looks like this:
+Download `megabonk_nx-v1.0.1.zip` (extract directly to `sdmc:/`) or `megabonk_nx.nro` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the extracted game files so your SD card looks like this:
 
 ```text
 sdmc:/
@@ -73,12 +76,12 @@ sdmc:/
     └── megabonk_nx/
         ├── megabonk_nx.nro       <-- Switch homebrew executable (from Release)
         ├── config.txt            <-- Release settings (auto-created if missing)
-        ├── base.apk              <-- Pure ZIP_STORED assets archive (from stage_sd.ps1)
+        ├── base.apk              <-- Auto-generated on Switch on first launch (no PC tool needed)
         ├── libunity.so           <-- From OpenBonk 0.1.45.apk (lib/arm64-v8a/)
         ├── libil2cpp.so
         ├── libmegabonk_lua.so    <-- Optional (Lua mods)
-        ├── assets/
-        │   └── bin/Data/boot.config
+        ├── assets/               <-- From OpenBonk 0.1.45.apk (boot.config auto-upgraded on first launch)
+        │   └── bin/Data/...
         ├── obb/
         │   └── main.39.com.megabonk.nativeport.splittest.obb  <-- From v0.1.37 APK
         ├── files/                <-- Local saves (auto-created)

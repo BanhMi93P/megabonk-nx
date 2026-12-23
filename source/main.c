@@ -26,6 +26,7 @@
 #include "android_native_unity.h"
 #include "mb_entrypoints.h"
 #include "mb_region_patch.h"
+#include "mb_baseapk.h"
 #if __has_include("mb_startup.h")
 #include "mb_startup.h"
 #else
@@ -269,7 +270,6 @@ static void check_data(void) {
     LIB_UNITY,
     LIB_IL2CPP,
     "assets/bin/Data/Managed/Metadata/global-metadata.dat",
-    "assets/bin/Data/boot.config",
     "obb/" CS_OBB_NAME,
   };
   char path[768];
@@ -278,7 +278,8 @@ static void check_data(void) {
     snprintf(path, sizeof path, "%s/%s", DATA_ROOT, files[i]);
     if (stat(path, &st) < 0)
       fatal_error("Missing data file:\n  %s\n\nSearched in:\n  %s\n\n"
-                  "Run tools/stage_sd.ps1 with OpenBonk 0.1.45.apk + v0.1.37 APKVision APK.",
+                  "Extract libunity.so, libil2cpp.so, and assets/ from OpenBonk 0.1.45.apk,\n"
+                  "and obb/" CS_OBB_NAME " from OpenBonk-v0.1.37-beta-full-apkvision.apk.",
                   files[i], DATA_ROOT);
   }
 }
@@ -398,9 +399,9 @@ int main(int argc, char *argv[]) {
 
   socketInitializeDefault();
 #if MISIDE_USE_VULKAN
-  debugPrintf("[boot] === megabonk_nx v1.0 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / Vulkan NVK) ===\n");
+  debugPrintf("[boot] === megabonk_nx v1.0.1 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / Vulkan NVK) ===\n");
 #else
-  debugPrintf("[boot] === megabonk_nx v1.0 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / OpenGLES3 switch-mesa) ===\n");
+  debugPrintf("[boot] === megabonk_nx v1.0.1 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / OpenGLES3 switch-mesa) ===\n");
 #endif
   debugPrintf("[boot] cfg: log=%d debug=%d fps=%d vsync=%d res=%dx%d oc=%d vk_diag=%d show_fps=%d low_perf=%d lua_mods=%d\n",
               sd2_config.log, sd2_config.debug, sd2_config.fps, sd2_config.vsync,
@@ -468,6 +469,7 @@ int main(int argc, char *argv[]) {
     debugPrintf("SDL_Init failed: %s\n", SDL_GetError());
 
   check_data();
+  mb_ensure_base_apk(DATA_ROOT);
 
   debugPrintf("[boot] loading modules...\n");
   if (load_module(&unity_mod,  LIB_UNITY)  < 0) fatal_error("Could not load %s", LIB_UNITY);
