@@ -1,0 +1,25 @@
+# megabonk_nx (Megabonk / OpenBonk 0.1.45) settings. Lines starting with # are ignored.
+#
+# Logging to logs/megabonk_nx.log, logs/perf.log, logs/stall.log (0=release/off, 1=on; logs/crash.log always writes on crash)
+log=0
+# Verbose debug trace (JNI/OpenBonk/boot/FS details) (0=release/off, 1=on)
+debug=0
+# Target frame rate: 60 or 30
+fps=60
+# VSync (1=on, 0=off; set 0 to remove 20/30 FPS VSync staircase)
+vsync=0
+# Render resolution (default 1072x603; alternatives: 1280x720, 1152x648, 960x540)
+width=1072
+height=603
+# Clock profile: stock (default), mild (1224 CPU / 460.8 GPU), high (1581 CPU / 768 GPU)
+oc_mode=stock
+# Extra Vulkan bridge diagnostics (0=off, 1=on)
+vk_diag=0
+# Extra file I/O tracing (0=off, 1=on)
+trace_files=0
+# Built-in Vulkan FPS overlay (1=on, 0=off; toggle in-game with L+R+Minus)
+show_fps=1
+# OpenBonk low_performance_mode hint (0=off, 1=on; forces 480p internal cap)
+low_perf=0
+# Load libmegabonk_lua.so for local Lua mods (1=on, 0=off)
+lua_mods=1

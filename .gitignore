@@ -1,0 +1,48 @@
+# Copyrighted Megabonk / OpenBonk APKs, OBBs & extracted game binaries/assets (NEVER commit)
+*.apk
+*.xapk
+*.apks
+*.obb
+*.so
+*.bundle
+*.assets
+*.unity3d
+assets/
+megabonk_nx/
+lib/
+files/
+
+# Build outputs, PGO profiles, caches, backups & logs
+temp/
+build/
+backup/
+logs/
+pgo_data/
+*.nro
+*.nacp
+*.elf
+*.map
+*.lst
+*.o
+*.d
+*.a
+*.gcda
+*.gcno
+*.log
+*.prev
+*.zip
+resources/icon_256.jpg
+__pycache__/
+*.pyc
+
+# Private release branding / splash module (not published in source repo)
+startup.png
+source/mb_startup.h
+source/mb_startup.c
+source/mb_startup_blob.h
+
+# Local notes & OS metadata
+port android.txt
+.DS_Store
+Thumbs.db
+desktop.ini

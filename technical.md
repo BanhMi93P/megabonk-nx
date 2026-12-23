@@ -1,0 +1,533 @@
+# Technical Specification — Megabonk Nintendo Switch Port (`megabonk_nx`)
+
+> Tài liệu kỹ thuật chính thức của dự án port **Megabonk (OpenBonk `0.1.45-beta`, Android `arm64-v8a`)** lên **Nintendo Switch (Horizon OS / Atmosphère `.nro`)**.
+> Mọi thông số dưới đây đều được kiểm chứng trực tiếp từ binary APK/OBB và toolchain cục bộ.
+
+---
+
+## 1. Metadata & Quy ước dự án
+
+| Hạng mục | Giá trị |
+|---|---|
+| Target NRO | `megabonk_nx.nro` |
+| App Title (NACP) | `Megabonk` |
+| Author / Dev (NACP) | `Bánh Mì` (ghi trực tiếp UTF-8 `B\xc3\xa1nh M\xc3\xac` vào cả 16 slot ngôn ngữ `.nacp`) |
+| Version (NACP) | `1.0` |
+| Icon nhúng NRO | `icon.jpg` (`1024×1024` SOF0) → `resources/icon_256.jpg` (`256×256` Baseline SOF0 RGB JPEG, `52,009 B`) |
+| Startup Splash | `startup.png` (`1280×720` RGBA PNG) → `source/mb_startup_blob.h` (RGB565 raw deflate, `raw=1,843,200 B`, `comp=664,264 B`), hiển thị `4000 ms` (fade-in `300 ms`, hold `3400 ms`, fade-out `300 ms`) |
+| Thư mục dự án | `e:\!port\Megabonk` |
+| Thư mục tạm (bắt buộc) | `e:\!port\Megabonk\temp` (`TEMP`/`TMP`/`TMPDIR` trỏ vào đây, không ghi ổ `C:`) |
+| Shell thực thi | PowerShell (không dùng `cmd`) |
+| Thư mục cài trên SD Switch | `sdmc:/switch/megabonk_nx/` |
+| Chế độ chạy Switch | **Title Override (Full RAM)** — KHÔNG chạy ở Applet Mode (Album) |
+| Graphics Backend | **OpenGLES3 (`devkitPro` `switch-mesa`: `-lEGL -lGLESv2 -lglapi -ldrm_nouveau`)** (`MISIDE_USE_VULKAN 0` — tương thích đầy đủ cả Switch thật lẫn Ryujinx Canary `1.4.18`; nhánh Vulkan NVK cũ giữ sau `#if MISIDE_USE_VULKAN`) |
+
+---
+
+## 2. Kết quả Reverse / Recon APK (`OpenBonk 0.1.45.apk` + `OpenBonk-v0.1.37-beta-full-apkvision.apk`)
+
+### 2.1. Thông tin chung & Đối chiếu 2 APK
+- **Fix APK**: `OpenBonk 0.1.45.apk` (`64,980,708 B`, `529` entries)
+  - `package`: `com.megabonk.nativeport.splittest`
+  - `versionName`: `0.1.45-beta`, `versionCode`: `47` (trong `AndroidManifest.xml`)
+  - `assets/unity_obb_guid`: `b1d4dd6d-a9b1-4a57-871a-bb9735a306a9`
+  - `assets/bin/Data/unity_app_guid`: `242680f0-8a23-4f8b-87ec-fe6838b0a882`
+- **Data APK**: `OpenBonk-v0.1.37-beta-full-apkvision.apk` (`441,227,215 B`, `532` entries)
+  - `assets/unity_obb_guid`: `b1d4dd6d-a9b1-4a57-871a-bb9735a306a9` (**TRÙNG 100%**)
+  - Embedded OBB: `assets/main.39.com.megabonk.nativeport.splittest.obb` (`374,365,435 B`, stored ZIP `compress=0`, `1,072` entries, `356.83 MB` giải nén)
+  - **OBB SHA-256**: `5e57197c6ed213095b3dc66fb518b9d1cfd6318d8961baed50a7a187383e445d` (**KHỚP 100% BYTE-FOR-BYTE** với target OBB của `OpenBonk 0.1.45` trong `LauncherObbMigration.java`!)
+  - `libAPKVISION.so`, `libstub.so`: bị loại bỏ hoàn toàn khi stage.
+- **OBB Path Mapping**:
+  - `libunity.so` tạo đường dẫn OBB theo `%s/main.%d.%s.obb` (`getObbDir()` + `PackageInfo.versionCode` + `packageName`).
+  - Wrapper đặt `CS_VERSION_CODE = 39` và map mọi đường dẫn `Android/obb/.../*.obb` / `*.obb` về `<game_root>/obb/main.39.com.megabonk.nativeport.splittest.obb`.
+
+### 2.2. Engine, Render Pipeline & Metadata
+- **Unity Version**: **`2023.2.22f1`** (`arm64-v8a` IL2CPP)
+- **Graphics APIs (`globalgamemanagers` → `BuildSettings` classID `141` @ `+260`)**: **`[21, 11]` = `[Vulkan, OpenGLES3]`** (Vulkan ưu tiên #1, không cần patch `globalgamemanagers`).
+- **`boot.config`**: `gfx-disable-mt-rendering=1`, `gfx-threading-mode=4`, `hdr-display-enabled=0`.
+- **Scenes**: `BootScene`, `MainMenu`, `GeneratedMap`, `LoadingScreen`, `FinalBossMap`.
+- **Metadata (`global-metadata.dat`)**: `10,344,424 B`, magic `0xFAB11BAF`, **version `29`** (không mã hóa).
+- **Render Pipeline**: Built-in + `Unity.Postprocessing.Runtime` + `MK.Toon` + `Unity.Addressables` + `Unity.Localization`.
+
+### 2.3. Phân tích ELF `.so` Runtime (`OpenBonk 0.1.45.apk`)
+
+| Module | File Size | VMem Size | `PT_TLS` | Raw `SVC#0` | UND Imports | Exports | Trạng thái Audit |
+|---|---|---|---|---|---|---|---|
+| `libunity.so` | `24,432,416 B` | `24.28 MB` | `0 B` | `0` | `425` | `483` | **425/425 (0 missing)** |
+| `libil2cpp.so` | `63,121,720 B` | `62.35 MB` | `0 B` | `0` | `295` | `2,359` | **295/295 (0 missing)** |
+| `libmegabonk_lua.so` | `313,672 B` | `0.27 MB` | `0 B` | `0` | `79` | `18` | **79/79 (0 missing)** |
+
+- Tổng VMem ≈ `86.9 MB` (cấp vùng `SO_REGION_BYTES = 112 MB` trong `source/main.c`).
+- Các `.so` **KHÔNG dùng ở runtime**: `libgame.so`, `libswappywrapper.so`, `libopenbonk_texture.so`, `libopenbonk_migration.so`, `libzstd-jni-1.5.7-6.so`, `libc++_shared.so`, `libmain.so`.
+- **8 symbols mới bổ sung trong `source/mb_imports.c`**:
+  - `libunity.so` (+3): `AConfiguration_getSdkVersion` (`34`), `__android_log_buf_write`, `writev`.
+  - `libmegabonk_lua.so` (+5): `freopen`, `frexp`, `system` (`-1`), `tmpfile` (`cache/tmpf_*.bin`), `tmpnam` (`cache/tmp_*.bin`).
+
+### 2.4. Unity `2023.2.22f1` `RegisterNatives` RVAs (`source/mb_entrypoints.h`)
+
+Trích xuất từ bảng `R_AARCH64_RELATIVE` trong `libunity.so` (runtime resolve theo tên; RVA dùng đối chiếu):
+
+| Method | JNI Signature | RVA | Ghi chú ABI |
+|---|---|---|---|
+| `initJni` | `(Landroid/content/Context;I)V` | `0x009203a8` | **4 C args** `(env, thiz, ctx, 0)` (khác 2020.3=3, Unity 6=5!) |
+| `nativeDone` | `()Z` | `0x0092041c` | |
+| `nativeMemoryUsageChanged` | `(I)V` | `0x009204ac` | |
+| `nativePause` | `()Z` | `0x00920500` | |
+| `nativeResume` | `()V` | `0x00920564` | |
+| `nativeApplicationUnload` | `()V` | `0x009205c4` | |
+| `nativeFocusChanged` | `(Z)V` | `0x00920614` | |
+| `nativeRecreateGfxState` | `(ILandroid/view/Surface;)V` | `0x00920678` | |
+| `nativeSendSurfaceChangedEvent` | `()V` | `0x009206e0` | |
+| `nativeOnApplyWindowInsets` | `(Landroid/view/WindowInsets;)V` | `0x00920738` | |
+| `nativeRender` | `()Z` | `0x009208a4` | |
+| `nativeInjectEvent` | `(Landroid/view/InputEvent;)Z` | `0x00920904` | **3 C args** `(env, thiz, ev)` (khác Unity 6=4!) |
+| `nativeMuteMasterAudio` | `(Z)V` | `0x00921154` | |
+| `nativeOrientationChanged` | `(II)V` | `0x00921408` | |
+| `nativeUnityPlayerSetRunning` | `(Z)V` | `0x00921468` | **Bắt buộc gọi với `1` trước render loop!** |
+
+---
+
+## 3. OpenBonk JNI & Switch Controller Bridge (`source/mb_jni.c`)
+
+Từ `martin2844/OpenBonk` (`OpenBonkGameActivity.java`, `AndroidLauncherControlChoice.cs`, `AndroidPerformanceSettings.cs`, `OpenBonkLeaderboard.cs`):
+
+- `pollOpenBonkInput() -> float[12]`:
+  `[0]=stickX, [1]=stickY, [2]=hatX, [3]=hatY, [4]=mouseX, [5]=mouseY, [6]=pointerCaptured, [7]=rightMouseDown, [8]=lookX, [9]=lookY, [10]=1.0f (controllerAxes), [11]=1.0f (controllerLookAxes)`.
+- `getOpenBonkControllerButtons() -> int`:
+  `bit0=A, bit1=B, bit2=X, bit3=Y, bit4=L, bit5=R, bit6=ZL, bit7=ZR`.
+- `getOpenBonkControllerRevision() -> int`: trả về `1`.
+- `setOpenBonkPointerCapture(boolean)` / `markMenuReady()`: no-op.
+- `Intent.getIntExtra("megabonk_launcher_touch_mode", def)`: trả về `0` (**Controller Mode**, tự ẩn nút cảm ứng ảo).
+- `Intent.getStringExtra("openbonk_player_name")`: trả về `"Bánh Mì"`.
+- `SplitDataLauncher.acknowledgeControlChoice(int)`: trả về `1`.
+- `SharedPreferences` (`openbonk_launcher`) trong `unity_jni.c` đọc qua `mb_pref_get_int()`:
+  - `render_resolution_percent` → `-sd2_config.height` (mã hóa cạnh ngắn theo pixel)
+  - `render_aspect` → `16` (16:9)
+  - `low_performance_mode` → `sd2_config.low_perf`
+- Offline stub: `ModPickerActivity`, `OpenBonkLeaderboard`, Steamworks.
+
+---
+
+## 4. Hệ thống Debug, Crash Log & Đo hiệu năng
+
+Tất cả log lưu tại `sdmc:/switch/megabonk_nx/logs/`:
+- `megabonk_nx.log` (rotate sang `.prev` mỗi lần chạy): boot stage timestamps, config, module load addresses, JNI/OpenBonk/Vulkan/Unity logs. Flush ngay với các dòng `[boot]`, `[openbonk]`, `[perf]`, `[splash]`, `[crash]`, `[wd]`, `[gfx]`, `[jni]`, `[io]`, `[fmod]`, `ERROR`/`FATAL`.
+- `perf.log`: CSV mỗi 5 giây: `t_s,frame,fps_avg,frame_ms_avg,frame_ms_max,heap_used_mb,gpua_live_mb,gpua_peak_mb,res`.
+- `crash.log`: dump registers ARM64 + backtrace 24 frame + module offset (`libunity.so`, `libil2cpp.so`, `libmegabonk_lua.so`).
+- `stall.log`: file riêng cho watchdog thread (không dùng chung mutex/buffer với log chính).
+- HUD FPS xanh lá không khung (`show_fps=1`, bật/tắt nóng bằng `L + R + Minus`).
+
+---
+
+## 5. Kết quả Kiểm thử Ryujinx Canary `1.4.18` (Tests #1 → #15)
+
+> Môi trường test: Ryujinx Canary `1.4.18`, FW `22.5.0`, Vulkan, Docked, VSync False, `HostMappedUnsafe`, junction `AppData\Roaming\Ryujinx\sdcard\switch\megabonk_nx -> E:\!port\Megabonk\megabonk_nx` (0 byte copy vào ổ `C:`).
+
+### 5.1. Các lỗi đã phát hiện và sửa dứt điểm
+1. **Ryujinx direct `.nro` không có `envGetOwnProcessHandle()` (`Own process handle is unavailable.`)**
+   - Sửa: port fallback `svcCreateCodeMemory` / `svcControlCodeMemory` (giữ nguyên Path A cho Switch thật) từ `Heros-Adventure` vào `source/{so_util.h, so_util.c, main.c}`.
+2. **Treo tại `libunity.so` ctor `16/444` (`pthread_key_create` trả `EAGAIN`)**
+   - Nguyên nhân: `hos21_reserve_tls_slots()` chiếm hết `12/12` TLS slot trên `libnx 4.12.0-1` (đã dùng ABI TLS HOS 21+ sẵn).
+   - Sửa: bỏ vòng lặp chiếm slot trong `source/main.c`.
+3. **Tràn `OC` window và `mmap` OOM (crash `0x40000`)**
+   - Nguyên nhân: Unity `2023.2.22f1` reserve nhiều khối `511 MB` `PROT_NONE` căn biên `256 MB`.
+   - Sửa: giảm `stack_headroom` xuống `64 MB`, căn biên `win_start` theo `0x10000000` (`1,792 MB` = 7 slot `256 MB`) trong `source/main.c`; hoàn tác bản thử clamp `511 MB -> 128 MB` (Test #9) vì làm hỏng phép căn biên `256 MB` của Unity; đổi `mmap_fallback` cấp `256 MB` căn biên `256 MB` cho request `500..512 MB` (`source/libc_shim.c`).
+4. **Đệ quy copy toàn bộ thư mục game vào `il2cpp/il2cpp.usym/` & thiếu `base.apk`**
+   - Sửa: tách riêng `getObbDir()` / `getCacheDir()` / `getFilesDir()` / `getPackageCodePath()` và thêm `java/io/File` (trừ `FileDescriptor`) vào `unity_owns_class()` (`source/unity_jni.c`); chặn mở/tạo `il2cpp.usym` trong `source/libc_shim.c`; đóng gói `megabonk_nx/base.apk` (`18.20 MB`, pure STORED, 19 file `assets/`) tự động trong `tools/stage_sd.ps1`.
+5. **Stall tại `libunity.so+0x9001c8` (`Background Job.worker`)**
+   - Nguyên nhân: Unity tạo `16` thread `Background Job.worker`, `pthread_create` fail sau worker #9 (không kiểm tra mã lỗi) rồi kẹt ở `pthread_cond_wait`.
+   - Sửa: thêm `background-job-worker-count=4` vào `boot.config` (cả trong `base.apk` và `tools/stage_sd.ps1`) + giảm `min_stack` worker từ `1 MB` xuống `256 KB` (`source/imports.c`).
+6. **Thu hồi ~1.1 GB heap (Test #15)**
+   - `source/config.h`: `OC_POOL_BYTES` `512 MB → 320 MB`.
+   - `source/sd2_gpuarena.c`: `GPUA_BYTES` `640 MB → 192 MB`, `GPUA_FLOOR` `96 MB → 64 MB`.
+   - `source/libc_shim.c`: `mmap_fallback` cấp `256 MB` căn biên `256 MB` thay vì `511 MB`.
+
+### 5.2. Cột mốc đạt được trong Test #15
+- `startup.png` (4s) hiển thị đúng (`temp/ryujinx_test15.png`).
+- `libunity.so` (`444` ctors) + `libil2cpp.so` (`20` ctors) + `libmegabonk_lua.so` chạy sạch trong `~0.26s`.
+- `JNI_OnLoad` bắt đủ **`56` UnityPlayer/Reflection natives**; `initJni(env, thiz, ctx, 0)` OK.
+- Mở đúng `boot.config`, `base.apk` (`19,085,391 B`), `main.39.com.megabonk.nativeport.splittest.obb` (`374,365,435 B`), `Company Name: Ved`, `Product Name: OpenBonk`, `Screenmanager Resolution 1280×720`.
+- Mesa 26.2.4 NVK:
+  - `vkCreateInstance(app=OpenBonk, api=1.1.0, exts=7) -> 0` (ánh xạ `VK_KHR_android_surface` → `VK_NN_vi_surface`).
+  - `EnumeratePhysicalDevices -> 1 device: NVIDIA Tegra X1 (GM20B) (NVK GM20B) (vendor=0x10de dev=0xfe0 api=1.4.354 drv=0x6802004)`.
+  - `[gpua] GPU arena reserved: 192 MB contiguous`.
+
+### 5.3. Nguyên nhân gốc rễ `vkCreateDevice -> -2` trên Ryujinx (KHÔNG phải OOM)
+Log Ryujinx Canary `1.4.18` xác nhận:
+```text
+ServiceNv InitializeEx: Stubbed.
+ServiceNv MapBufferEx: Failed to map fixed buffer with offset 0x0000001fffff0000, size 0x0000000000010000 and alignment 0x0000000000010000!
+ServiceNv FreeSpace: Failed to free offset 0x0000001fffff0000 size 0x0000000000010000!
+ServiceNv MapBufferEx: Failed to map fixed buffer with offset 0x0000001ffff80000, size 0x0000000000080000 and alignment 0x0000000000010000!
+nouveau/horizon: VA bind addr=0x1ffff80000, range=0x80000, mem-offset=0x0, kind=0 failed: 0x195c
+nouveau/horizon: VA teardown free 0x1ffff80000 failed: 0x195c; quarantining VA range
+```
+- `0x195c` = `MAKERESULT(Module_LibnxNvidia=348, 12)`.
+- Backend `libnouveau_horizon.a` (Mesa 26.2.4 NVK) yêu cầu map buffer cố định sát đỉnh vùng GPU VA 37-bit (`0x1fffff0000` / `0x1ffff80000`, dưới `0x2000000000` = `128 GiB`). Trên Nintendo Switch thật (`wod-nx`, `miside-nx`), `nvhost-as-gpu` hỗ trợ đầy đủ nên `vkCreateDevice` thành công ngay (`31–55 FPS`). Ryujinx Canary `1.4.18` stub `InitializeEx` và từ chối fixed `MapBufferEx`/`FreeSpace` tại địa chỉ đó → `nouveau/horizon` quarantine vùng VA → `vkCreateDevice -> -2` (`VK_ERROR_OUT_OF_DEVICE_MEMORY`).
+- Khi Vulkan fail, Unity `2023.2.22f1` tự rơi về API phụ OpenGLES3 (`[21, 11]`), in `Unity: Unable to initialize EGL!` (chưa bridge `libEGL.so`), rồi treo ở `AlertDialog.Builder.setTitle`.
+
+### 5.4. Ghi chú RAM & Kế hoạch đo hiệu năng (Mục tiêu `40–5x FPS`)
+- Trong Test #15 (`newlib=2498 MB`): `OC` window `1,792 MB` (`7` slot `256 MB`) dùng `1,536/1,792 MB` (`6` slot) cho các reservation `511 MB` đầu, còn `3` reservation `511 MB` sau rơi sang `fb alloc 256 MB × 3 = 768 MB`; `OC` physical peak mới `43/320 MB`.
+- `MMAP_ARENA_RESERVE` (`192 MB`) gần như không dùng khi OC bật; cần theo dõi khi Test #1 trên Switch thật để quyết định trả bớt về newlib và tăng `OC_POOL_BYTES` lên `448–512 MB` nếu cảnh gameplay lớn cần thêm.
+- **Hiện chưa có số liệu FPS CPU/GPU từ `perf.log`** vì Ryujinx chưa vượt qua `vkCreateDevice`. Cần chạy Test #1 trên Switch thật (`vk_diag=1` tạm bật để thu full log Vulkan; tắt về `0` sau khi xác nhận render), rồi dùng `perf.log` CSV đối chiếu cấu hình hướng tới **40–5x FPS**:
+  - `stock` (`1020 MHz` CPU / `384 MHz` GPU): thử `1152×648` hoặc `1066×600` (hoặc `960×540` khi đông quái).
+  - `mild` OC (`1224 MHz` CPU / `460.8 MHz` GPU): thử `1280×720` / `1152×648` để ổn định `40–5x FPS`.
+
+---
+
+## 6. Kết quả Switch Thật Test #1 & Bản Vá Cho Test #2
+
+> Log gốc Switch thật Test #1 được sao lưu tại `temp/hw_test1_logs/` (Handheld, Title Override, `1280×720`, `oc_mode=stock`, `vk_diag=1`).
+
+### 6.1. Cột mốc đạt được trên phần cứng thật (Test #1)
+- `svcMapProcessCodeMemory` (real process handle) OK; `newlib=2591 MB`, `mmap arena=192 MB`, `phys total=3189 MB`.
+- Splash `startup.png` (4s), `444+20` ctors, `56` JNI natives, `boot.config`, `base.apk`, `main.39.com.megabonk.nativeport.splittest.obb`, `Company Name: Ved`, `Product Name: OpenBonk` đều OK.
+- **Mesa 26.2.4 NVK khởi tạo thành công trên Switch thật** (chứng minh lỗi `-2` trên Ryujinx đúng là do emulator `ServiceNv`):
+  - `vkCreateInstance -> 0` (`NVIDIA Tegra X1 GM20B / NVK GM20B api=1.4.354`).
+  - `[gpua] GPU arena reserved: 192 MB contiguous`.
+  - **`vkCreateDevice(exts=35) -> 0 (dev=0x59593def00)`**.
+  - **`vkCreateViSurfaceNN(1280×720) -> 0`**, `SurfaceCaps: minImg=3 maxImg=3 cur=1280×720`.
+
+### 6.2. Ba lỗi gốc rễ & Bản vá (Build HW Test #2)
+1. **`vkCreateSwapchainKHR: fmt=0 colorSpace=0 presentMode=2 -> -11` (`VK_ERROR_FORMAT_NOT_SUPPORTED`)**
+   - Nguyên nhân: Unity `2023.2.22f1` truyền `VK_FORMAT_UNDEFINED (0)` khi tạo swapchain.
+   - Sửa (`source/vk_bridge.c`): thêm `shim_GetPhysicalDeviceSurfaceFormatsKHR` (log toàn bộ cặp `(format, colorSpace)`), helper `vk_pick_swapchain_format()` ưu tiên `R8G8B8A8_SRGB` → `B8G8R8A8_SRGB` → `R8G8B8A8_UNORM` → `B8G8R8A8_UNORM` (`SRGB_NONLINEAR_KHR`). Trong `shim_CreateSwapchainKHR`, log thêm `flags`/`pNext`; nếu `imageFormat == 0` thì override format, xóa `VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR` và đặt `pNext = NULL` (và retry 1 lần nếu format khác trả `-11`).
+2. **FMOD audio fail: `Error initializing output device (60)`**
+   - Nguyên nhân: `dlopen("libaaudio.so")` trả stub từ `wod_aaudio.c` có `AAudio_createStreamBuilder` nhưng thiếu `AAudioStreamBuilder_setDirection` → FMOD không rơi về `libOpenSLES.so`.
+   - Sửa (`source/libc_shim.c`): thêm `"libaaudio.so"` vào danh sách `refuse[]` trong `dlopen_fake()` (giống `miside-nx`), buộc FMOD dùng `opensles.c` (`24000 Hz` khớp `jni_fake.c`).
+3. **Lệch căn biên `OC` window + `fb head-trim` còn `4 KB` → OOM crash `libunity.so+0x65bb40` (`far=0x50`)**
+   - Nguyên nhân: trên Switch thật (`sbase >= 256 MB`), `oc_find_stack_window()` chỉ căn biên `64 MB` (`0x337c000000`) và `MMAP_BIG_ALIGN=64 MB` → chỉ 4/9 yêu cầu `511 MB` vào OC window, 5 cái tràn sang `fb` (`1,280 MB`), cái thứ 5 rơi xuống `0x59d0001000` (bị `fb head-trim` còn `4 KB`) rồi các yêu cầu sau `ENOMEM` → NULL deref tại `libunity.so+0x65bb40`.
+   - Sửa:
+     - `source/main.c`: luôn căn biên `win_start` lên `256 MB` (`align256`).
+     - `source/config.h`: `MMAP_ARENA_RESERVE` `192 MB → 64 MB` (+128 MB về newlib), `OC_POOL_BYTES` `320 MB → 384 MB`.
+     - `source/libc_shim.c`: thêm `oc_pinned[]` (không bao giờ giải phóng `oc_used` trên stack thật), `OC_CLAMP_MAX=32` + `tail_pending`, `oc_alloc_aligned256_locked()` để cấp đúng slot `256 MB` cho mỗi over-map `500..512 MB`; chặn `tail_pending` trước khi kiểm tra owned/live trong cả `munmap_fake()` lẫn `mmap_fallback_free()`; cấm hạ cấp bản thu gọn `256 MB` trong `mmap_fallback()` xuống căn biên `4 KB`.
+
+### 6.3. Xác nhận Smoke Test sau khi vá (`megabonk_nx.nro`, `23.98 MB`)
+- Build sạch: `0` error, `0` warning mới, NACP `Megabonk` / `Bánh Mì` / `1.0`.
+- Smoke test 25s trên Ryujinx: `newlib=2626 MB`, `mmap arena=64 MB`, **`7/7` slot `OC 256MB-aligned` (`0x10000000`..`0x70000000`, `virt=1792/1792 MB`)**, `phys=47/384 MB`, `0` `[oc] ERROR`, `0` `fb head-trim`, chỉ tràn 2× `256 MB` (`512 MB`). Thư mục `megabonk_nx/logs/` đã được làm sạch sẵn sàng cho **HW Test #2**.
+
+---
+
+## 7. Kết quả Switch Thật Test #2 (Swapchain + HUD OK!) & Bản Vá Cho Test #3
+
+> Log gốc Switch thật Test #2 được sao lưu tại `temp/hw_test2_logs/`.
+
+### 7.1. Cột mốc đạt được (Test #2)
+- `SurfaceFormats (2)`: NVK trả về `fmt=37` (`VK_FORMAT_R8G8B8A8_UNORM`) và `fmt=44` (`VK_FORMAT_B8G8R8A8_UNORM`), `colorSpace=0`.
+- `CreateSwapchainKHR: overriding fmt=0 -> fmt=37 colorSpace=0` → **`CreateSwapchainKHR -> 0 (swap=0x5bfaa12320)`**.
+- **`[hud] Vulkan FPS overlay ready (1280x720 fmt=37 imgs=3, toggle L+R+Minus)`** và `nwindow post-swap: buffers=3 behind=0`.
+- `OC` window căn biên `256 MB` (`0x5380000000`) cấp sạch `6/6` slot (`0x5380`, `0x5390`, `0x53b0`, `0x53c0`, `0x53d0`, `0x53e0`; `phys=59/384 MB`).
+
+### 7.2. Hai nguyên nhân gốc rễ & Bản vá (Build HW Test #3)
+1. **OOM ở Dynamic Heap pool #11 (`libunity.so+0x65bb40`, `far=0x50`) do phân mảnh khoảng trống `256 MB` của `dlmalloc`**
+   - Nguyên nhân: 4 lần gọi `__real_memalign(256MB, 256MB)` riêng lẻ rơi vào `0x5c00`, `0x5c20`, `0x5c40`, `0x5c60` (mỗi header 16 byte làm bỏ trống nguyên `256 MB` xen kẽ = lãng phí `1 GB`), nên pool #11 không đủ chỗ dù còn >1 GB RAM trống.
+   - Sửa (`source/libc_shim.c`, `source/config.h`):
+     - Thêm slab liền mạch `fb256` (`fb256_alloc()`): gọi **một lần duy nhất** `__real_memalign(256MB, n * 256MB)` (thử `n = 6..2`), cấp các slot sát nhau không khoảng trống (`0x220000000`, `0x230000000`, ...), bảo vệ `tail_pending` trước khi xử lý `munmap_fake` / `mmap_fallback_free`. Tổng dung lượng = `6` OC + `6` `fb256` = **`12` pool `256 MB` (`3,072 MB` virtual)** + vẫn dư ~660 MB heap cho `gpua` (`192 MB`) và runtime.
+     - Hạ `OC_POOL_BYTES` từ `384 MB` về `320 MB` (peak vật lý mới `59 MB`).
+2. **FMOD audio lỗi `60`: Unity `2023.2.22f1` API 33 không rơi về `OpenSLES` khi `libaaudio.so` trả `NULL`**
+   - Sửa (`source/wod_aaudio.c`, `source/libc_shim.c`, `source/jni_fake.c`):
+     - Bổ sung đủ `10` hàm `AAudio*` còn thiếu (`setDirection`, `setDeviceId`, `setBufferCapacityInFrames`, `setFramesPerDataCallback`, `getBufferCapacityInFrames`, `getBufferSizeInFrames`, `setBufferSizeInFrames`, `getDeviceId`, `getXRunCount`, `isMMapUsed`) → phủ **`25/25`** (100%) ký hiệu `AAudio*` trong `libunity.so`.
+     - Gỡ `"libaaudio.so"` khỏi `refuse[]` trong `dlopen_fake()` và đổi `OUTPUT_SAMPLE_RATE` trong `jni_fake.c` sang `"48000"` khớp `WOD_AAUDIO_RATE = 48000` (`libnx audout`).
+
+### 7.3. Xác nhận Smoke Test (Build HW Test #3)
+- `megabonk_nx.nro` (`23.98 MB`, 0 lỗi, 0 warning mới, NACP OK).
+- Smoke test Ryujinx xác nhận: `fb256 slab reserved: 6 x 256 MB (1536 MB) @ 0x220000000`, `slot 1 -> 0x220000000`, `slot 2 -> 0x230000000` (**0 khoảng trống!**), `[gpua] GPU arena reserved: 192 MB contiguous` OK. Logs đã dọn sạch cho **HW Test #3**.
+
+---
+
+## 8. Kết quả Switch Thật Test #3 (Render + Audio OK!) & Bản Vá Cho Test #4
+
+> Log gốc Switch thật Test #3 được sao lưu tại `temp/hw_test3_logs/`.
+
+### 8.1. Cột mốc lớn đạt được (Test #3)
+- **Vulkan NVK render thật 30+ frame trên Switch**:
+  - `QueuePresentKHR #1..#10 -> 0` (swapchain `1280×720 fmt=37`, `3` ảnh, HUD ready).
+  - `frame 0` (`5308.4 ms`, init scene/shader), `frame 1` (`730.6 ms`), `frame 2..10` (`28.3–40.2 ms`), từ `frame 11..19` sau khi tắt FastLoad chỉ còn **`3.6–5.0 ms/frame`**!
+  - `perf.log`: `5.4,1,0.19,5308.43,5308.43,2086,40,40,1280x720`.
+- **Âm thanh native AAudio 48 kHz + FMOD hoạt động sạch (`0` lỗi FMOD)**:
+  - Phủ đủ `25/25` ký hiệu `AAudio*` (`wod_aaudio.c`).
+  - `[aaudio] openStream: asked 24000 Hz 2 ch fmt=2 -> granted 48000 Hz burst=1024 audout=1`
+  - `[aaudio] pump thread started (48000 Hz, 2 ch, fmt=2, burst=1024)`.
+- **Bộ nhớ**: `7/7` OC slot (`virt=1792/1792 MB`, `phys=84/320 MB`) + `6/6` `fb256` slot (`0x7900..0x7950`, 0 gap) = `13` pool `256 MB` chạy thông đến qua frame 20+.
+
+### 8.2. Hai lỗi cuối & Bản vá (Build HW Test #4)
+1. **OOM khi Unity xin pool `256 MB` thứ #14 lúc nạp `TYPETREE` (`7.1 MB`, crash `far=0`, `lr=libunity.so+0x6431dc`)**
+   - Sửa (`source/config.h`, `source/sd2_gpuarena.c`, `source/libc_shim.c`):
+     - `MMAP_ARENA_RESERVE`: `64 MB → 16 MB`, `OC_POOL_BYTES`: `320 MB → 256 MB` (peak vật lý mới `84 MB`).
+     - `GPUA_BYTES`: `192 MB → 160 MB` và **pre-warm `gpua_init()` ngay trong `cp_gpua_enable()`** trước khi `fb256` chiếm vùng cao.
+     - Thêm pass 2 cho `oc_alloc_aligned256_locked()` cho phép lấy tail slot `>= 128 MB` khi ASLR chia đôi `StackRegion`.
+     - Đổi `fb256_alloc()` sang `malloc` đo chính xác khoảng cách tới biên `256 MB` kế tiếp (`exact-pad`) để không lãng phí `256 MB` padding của `dlmalloc`, nâng tối đa lên `8 × 256 MB` (`14–15` pool tổng cộng).
+2. **`IL2CPP: Java VM not initialized`**
+   - Sửa (`source/main.c`): gọi thêm `libil2cpp.so` `JNI_OnLoad(fake_vm, NULL)` ngay sau `libunity.so` `JNI_OnLoad` và in thêm `[boot] oc_probe: alias=... sysres=...`.
+3. **Giảm log spam**: đặt `vk_diag=0` trong `megabonk_nx/config.txt`.
+
+### 8.3. Xác nhận Smoke Test (Build HW Test #4)
+- Build sạch `megabonk_nx.nro` (`23.98 MB`, 0 lỗi, 0 warning mới, NACP OK).
+- Smoke test Ryujinx xác nhận:
+  - `[boot] mem: newlib=2674 MB, mmap arena=16 MB`
+  - `[boot] oc_probe: alias=6144 MB sysres=0 MB hint_map=1 hint_unmap=1`
+  - `[boot] libunity JNI_OnLoad returned 0x10006` / `[boot] libil2cpp JNI_OnLoad returned 0x10006`
+  - `[gpua] GPU arena reserved: 160 MB contiguous`
+  - **`[mmap] fb256 slab reserved: 7 x 256 MB (1792 MB) @ 0x220000000`** (`slot 1 -> 0x220000000`, `slot 2 -> 0x230000000`).
+- Đã dọn sạch `megabonk_nx/logs/` sẵn sàng cho **HW Test #4**.
+
+---
+
+## 9. Chuyển sang OpenGLES3 (`switch-mesa`) + `23/23` `64 MB` Region Patch + Boehm GC Bridge (Ryujinx GLES3 Runs #1 → #4)
+
+### 9.1. Kết quả HW Test #4 (Vulkan NVK) & Lý do chuyển sang `switch-mesa` OpenGLES3
+- **HW Test #4** (`temp/hw_test4_logs/`) vẫn OOM tại `libunity.so+0x65bb40` (`far=0x50`) ở pool #14/#15 vì Unity `2023.2.22f1` giữ granularity `256 MB`/pool khi chưa patch allocator region.
+- Ngoài ra `mesa-switch-sdk` NVK (`libnouveau_horizon.a`) bị Ryujinx Canary `1.4.18` từ chối ở `vkCreateDevice -> -2` (`0x195c`), trong khi `E:\!port\Heros-Adventure` (`59.87 FPS` trên Ryujinx) và các port khác dùng **`devkitPro` `switch-mesa` OpenGLES3**.
+- Đã chuyển `megabonk_nx` sang **`switch-mesa` OpenGLES3** (`MISIDE_USE_VULKAN 0` trong `source/config.h`, `Makefile`, bọc `source/vk_bridge.c` trong `#if MISIDE_USE_VULKAN`, đóng gói lại pure-STORED `megabonk_nx/base.apk` với `gfx-threading-mode=0` + `background-job-worker-count=4`).
+
+### 9.2. Các bản vá cố định đã kiểm chứng trên OpenBonk `0.1.45` (`libunity.so` & `libil2cpp.so`)
+1. **`23/23` Allocator Region Patch (`256 MB -> 64 MB`)** — `source/mb_region_patch.h`, gọi từ `source/main.c` trước `so_finalize`:
+   - Vá toàn bộ `23` site (`0x6566f4 .. 0x65fb10`), khớp 100% mẫu `Heros-Adventure/source/ha_region_patch.h`.
+   - Đưa `MMAP_ARENA_ALIGN=64 MB`, `MMAP_ARENA_RESERVE=64 MB`, `OC_POOL_BYTES=768 MB` (`win_start` căn `64 MB` → `1,856 MB` / `29` slots), `GPUA_BYTES=384 MB` (`source/sd2_gpuarena.c`).
+   - Kết quả: **`0` OOM**, `OC` peak chỉ `466/768 MB` (`virt=1216/1856 MB`)!
+2. **`ChoreographerBase::Get()` → `NULL`** (`libunity.so+0x0090d6d8`):
+   - `0xd10343ff, 0xf90053fe` → `0xd2800000, 0xd65f03c0` (`mov x0, #0; ret`). Khắc phục stall frame 16 trong Run #1.
+3. **`WaitVSync` bypass** (`libunity.so+0x0090d508`, branch tại `+0x0090d534`):
+   - `0x540000aa` → `0x14000005` (`b.ge +20 -> b +20`). Khắc phục stall frame 21 trong Run #2.
+4. **Boehm GC Stop-the-World Bridge (`libil2cpp.so`)** — `source/libc_shim.c`:
+   - Cập nhật đúng offset cho OpenBonk `0.1.45` (verified qua `objdump` tại `0x1833ba4..0x1833c98`, delta `0`):
+     - `GC_START_ACK_OFF   = 0x3c34eb8`
+     - `GC_SUSPEND_SIG_OFF = 0x3c34ebc` (`SIGPWR = 30`)
+     - `GC_RESTART_SIG_OFF = 0x3c34ec0` (`SIGXCPU = 24`)
+     - `GC_ACK_SEM_OFF     = 0x3e56e98`
+   - 8 instruction guard words (`0x1833ba4`, `0x1833bc0`, `0x1833c5c`, `0x1833c60`, `0x1833c74`, `0x1833c78`, `0x1833c94`, `0x1833c98`).
+5. **Chẩn đoán `abort_fake` / `exit_fake` & Vá Watchdog Teardown** — `source/{libc_shim.c, libc_shim.h, diag.c, diag.h, util.c, imports.c, unity_imports.c, main.c}`:
+   - Run #3 crash ở `GuestThread.232` (`PC=strlen`, `LR=mkdir` sau `FindDevice=-1`, `X0=0xffffffff`) xảy ra 1s sau `ServiceAm Exit` do `abort()`/`exit()` chạy `fsdevUnmountAll()` mà không flush log hay dừng watchdog.
+   - Đã thêm `abort_fake()` / `exit_fake()` (ghi `module+offset` từ `__builtin_return_address(0)`, dừng watchdog, gọi `debug_log_flush()`), thêm `diag_watchdog_stop()`, và guard `ensure_logs_dir()` chạy duy nhất 1 lần.
+
+### 9.3. Kết quả xác minh Ryujinx Canary `1.4.18` OpenGLES3 Run #4
+- **Build**: `megabonk_nx.nro` (`7,281,505 B` / `6.94 MB`), `0` error, NACP `Megabonk` / `Bánh Mì` / `1.0`.
+- **Hiển thị thực tế** (`temp/ryujinx_gles3_run4_75s.png`, `temp/ryujinx_gles3_run4_100s.png`):
+  - Vượt qua `Loading...` vào đầy đủ **3D `MEGABONK (real)` `MainMenu` (`version 0.1.45-beta`)** — hiển thị logo, các nút `PLAY`/`SETTINGS`/`English`/`DISCORD`/`CREDITS`/`EXIT`, tượng Moai, tháp đá, cây, rương, ngọn đuốc cháy, bầu trời mây.
+  - Lưu ý quan sát hình ảnh: khu vực đồi tiền cảnh và nền các nút trên `MainMenu` hơi tối; cần đối chiếu trên Switch thật (kiểm tra lighting/gamma `MK.Toon` trên GLES3 nếu cần chỉnh).
+- **Âm thanh**: `[aaudio] openStream: asked 24000 Hz 2 ch fmt=2 -> granted 48000 Hz burst=1024 audout=1`, `pump thread started`.
+- **GC Bridge**:
+  - `[gc] bridge guards OK (8 instruction words matched)`
+  - `[gc] bridge offsets look VALID: suspend_sig=30 restart_sig=24 (il2cpp+0x3c34ebc / 0x3c34ec0) -- expected 30/24`
+  - `[gc] stop-world suspend sig=30 -> acking via sem@il2cpp+0x3e56e98 (first time)`
+  - `[gc] start-world restart sig=24 gate=1 (first time)`
+- **Hiệu năng & Bộ nhớ (`perf.log`, `1280×720`, Docked)**:
+  - `t=5.1s` frame `1`: `5046.2 ms`, `heap=1255 MB`, `gpua=45/45 MB`
+  - `t=14.1s` frame `20`: `2.1 FPS`, `heap=1529 MB`, `gpua=245/380 MB`
+  - `t=31.9s` frame `82`: load scene `14.4s`, `heap=1906 MB`, `gpua=356/380 MB`
+  - `t=36.9s` frame `341`: `51.6 FPS` (`13.2 ms/frame`)
+  - **`t=41.9s .. 87.0s` (frames `640 .. 3331`): khóa cứng `59.64–59.73 FPS` (`8.80–9.17 ms/frame`), `heap=1875–1905 MB`, `gpua=356–358 / 380 MB` (`384 MB` cap — còn dư `4 MB`!)**
+  - `fb alloc`: `47 MB` tổng cộng (`7.6 + 10.1 + 13.5 + 16.0 MB`).
+- **Ổn định**: **`0` `crash.log`**, **`0` `|E|` / `TryCrashEmulation` / `ServiceAm Exit`** trong log Ryujinx. Log đã lưu tại `temp/ryujinx_gles3_run4_logs/` và đã dọn sạch `megabonk_nx/logs/`.
+- **Lưu ý tối ưu Switch thật**:
+  - `gpua` peak `380/384 MB` (sát trần 99% ngay tại `MainMenu`) — nếu gameplay (`GeneratedMap`/`FinalBossMap`) spill/OOM, cân nhắc tăng `GPUA_BYTES` lên `448 MB` (`OC_POOL_BYTES` giảm về `704 MB`).
+  - Mục tiêu **40–5x FPS** trên Tegra X1: `stock` thử `1152×648` hoặc `960×540` (+ `low_perf=1` nếu đông quái); `mild` OC (`1224/460.8 MHz`) thử `1280×720` hoặc `1152×648`.
+
+---
+
+## 10. Kết quả HW Test #5 (Switch Thật — GLES3) & Bản Vá Tối Ưu Tốc Độ Load + Độ Sáng Menu (Run #5 → #6)
+
+### 10.1. Phát hiện từ HW Test #5 (`temp/hw_test5_gles3_logs/`)
+- Trên Switch thật (`HANDHELD`, `stock`, `1280×720`), game chạy ổn định **2,700+ frame (`30–32.6 FPS` ở menu, `OC` peak `480/768 MB`, `gpua` peak `380/384 MB`, `0` crash)** và vào được tới `MapController requesting GeneratedMap scene`.
+- **Nguyên nhân boot 83s & âm thanh trễ**:
+  - Timeline gap lớn nhất: `+28.97s` tại frame 27 và `+54.07s` tại frame 86 (`stall.log`: **9/12 stall** nằm trong `_mesa_unpack_etc2_format <- st_UnmapTextureImage <- _mesa_CompressedTexSubImage2D` chạy đơn luồng).
+  - `FastLoad` (`1785 MHz`) bị tắt sớm ở frame 25 trước 2 đợt load lớn nhất.
+- **Nguyên nhân title menu tối (`max=53/255 → 64/255`)**:
+  - Probe `UnityEngine.Time::get_*` qua `il2cpp_resolve_icall` xác nhận ở Run #5: `fc` tăng bình thường (`0 → 1214`), `ts=1.00`, nhưng **`dt = 0.00001s` và `udt = 0.00001s`** (`t` chỉ nhích `0.02 → 0.05s` sau 25 giây thực!) vì nhánh `libunity.so+0x8ec5d0` đọc đồng hồ VSync đóng băng (do `ChoreographerBase::Get() -> NULL` + bypass `WaitVSync`).
+  - Hệ quả: fade-in màn hình `Photosensitivity Warning` / `MainMenu` chạy chậm ~**1,667 lần** (bị kẹt ở mức tối 20–25%).
+  - Đã xác nhận EGL/GL **không** lỗi: `eglCreateWindowSurface attribs: 0x3086=0x3084 (LINEAR) | RGBA=8/8/8/8`, `0` lỗi compile shader, `0` lỗi link program, `GL_FRAMEBUFFER_SRGB` không hề được bật.
+
+### 10.2. Các bản vá đã áp dụng (Build HW Test #6)
+1. **3-core Fast ETC2/EAC Decoder** — `source/mb_etc2_fast.c` + `-Wl,--wrap,_mesa_unpack_etc2_format` trong `Makefile`:
+   - Giải mã nhanh theo từng block 4×4 (1 pass, không re-parse 16×) cho 4 format nóng `0x12a` (`RGB8`), `0x12b` (`SRGB8`), `0x12e` (`RGBA8_EAC`), `0x12f` (`SRGB8_ALPHA8_EAC`), kèm self-check bit-exact với `__real__mesa_unpack_etc2_format` (nếu mismatch tự động fallback).
+   - Chia strip theo 3 core (caller core 0 + 2 libnx persistent worker trên core 1 & 2, đồng bộ bằng `Semaphore`).
+   - Đã sửa bug Planar-mode `bo` (`((b2 >> 3) & 0x18)` → `(b2 & 0x18)`) phát hiện bởi self-check Run #5.
+2. **Smart `FastLoad` (`1785 MHz`)** — `source/sd2_boot.c`:
+   - Giữ `FastLoad` bật đến `(frame_no >= 120 && fast_frames >= 30) || frame_no >= 300`, và tự bật lại nếu gặp frame load `> 500 ms`.
+   - Thêm probe `UnityEngine.Time.*` vào dòng `[perf]` và gọi `mb_etc2_log_stats()`.
+3. **`FrameTime` VSync-clock Patch** — `source/main.c` (`libunity.so+0x8ec5d0`):
+   - Guarded 1-word patch: `0x1e281920` → `0x17fffffd` (`b 0x8ec5c4`, gọi `GetTimeSinceStartup()` trực tiếp để `TimeManager::SetTime` nhận wall-clock tiến thực sự).
+4. **Cân đối `GPUA` / `OC_POOL`** — `source/sd2_gpuarena.c`, `source/config.h`:
+   - `GPUA_BYTES`: `384 MB → 448 MB`; `OC_POOL_BYTES`: `768 MB → 704 MB` (giữ nguyên tổng RAM, dư +224 MB trên `OC` peak `480 MB`).
+5. **Diagnostic wrappers** — `source/imports.c`: log `eglCreateWindowSurface` attribs / `EGL_GL_COLORSPACE`, shader compile / program link failures, và `glEnable(GL_FRAMEBUFFER_SRGB)`.
+
+### 10.3. Kết quả xác minh Ryujinx Canary `1.4.18` Run #6 (`temp/ryujinx_gles3_run6_logs/`)
+- **Build**: `megabonk_nx.nro` (`7,285,601 B` / `6.95 MB`), `0` error / `0` warning mới; `st_UnmapTextureImage` xác nhận gọi thẳng `__wrap__mesa_unpack_etc2_format`.
+- **ETC2 Fast Path**:
+  - `VERIFIED bit-exact` cho cả **4/4 format** (`0x12a`, `0x12b`, `0x12e`, `0x12f`), **`0` MISMATCH**.
+  - `calls=3120 (fast=3120 real=0) mpix=175.76 total_ms=2314.0` (**100% fast path**).
+- **`UnityEngine.Time` & Độ sáng UI**:
+  - `t=1.51` (`frame=92`) → `t=6.08` (`frame=349`, `dt=0.01668`) → `t=11.09` (`frame=648`, `dt=0.01674`) → `t=16.10` (`frame=947`, `dt=0.01669`).
+  - `temp/ryujinx_gles3_run6_50s.png` (`max=253`): `Photosensitivity Warning` đỏ + trắng rõ nét.
+  - `temp/ryujinx_gles3_run6_65s.png` (`max=254`, trắng **`(254, 254, 254)`**, đỏ **`(253, 75, 75)`**): nút **`CONFIRM`** tự fade-in đúng thời gian thực ở **`59.65 FPS`**.
+- **Hiệu năng & Bộ nhớ**: khóa **`59.6–59.7 FPS` (`9.2–9.4 ms/frame`)**, `gpua=418/445 MB` (`448 MB` cap), `heap=1815–1855 MB`, **`0` crash / `0` lỗi `|E|`**.
+- Đã dọn sạch `megabonk_nx/logs/`, sẵn sàng cho **HW Test #6** trên Switch thật.
+
+---
+
+## 11. Phân tích HW Test #6 (Gameplay `GeneratedMap`), FPS Counter Không Nền & Tối ưu Bước 1 (Run #7)
+
+### 11.1. Số liệu thực tế HW Test #6 (`temp/hw_test6_gles3_logs/`, `HANDHELD`, `stock`, `1280×720`, `vsync=1`)
+- **Tốc độ load cải thiện 2.7×**:
+  - `MainMenu` ready: **`99s → 36.3s`** (`frame 98 = 18.2s`, `ETC2` `3,120/3,120` fast bit-exact **`1,332.3 ms`** cho `175.76 MPix`).
+  - `GeneratedMap` (`MapForest`, `StageForest1`) load: `16.9s` (`frame 509`), tạo thêm RT `MinimapTexture` (`256×256`), `ChestOpening` (`1920×1080`), `MapTexture` (`1024×1024`), spawn `14` shrines.
+- **FPS thực tế (0 crash)**:
+  - `MainMenu`: **`24.6–29.0 FPS`** (`34.2–40.0 ms/frame`).
+  - `GeneratedMap`: **`14.1–19.9 FPS`** (`49.8–70.5 ms/frame`).
+- **Bộ nhớ**: `OC` peak `469/704 MB` (`virt=1537/1920 MB`), `gpua` peak `444/448 MB`, `heap=1857–1978 MB`, `fb alloc 63 MB`.
+- **4 điểm nghẽn hiệu năng phát hiện**:
+  1. **Bậc thang VSync 3-VBlank**: `perf.log` khóa cứng ở **`49.81 ms` (`19.93–19.94 FPS`)** vì `swap_interval=1` làm mọi frame > `33.3 ms` bị nhảy xuống `50 ms` (`20 FPS`).
+  2. **Quá tải GPU Handheld Stock (`307.2 MHz`)**: đang render full `1280×720` kèm nguyên bộ hiệu ứng PC trong `config.json` (`ambient_occlusion=1`, `bloom=1`, `soft_particles=1`, `shadow_quality=1`, `grass_quality=1`) + RT `ChestOpening` `1920×1080`.
+  3. **Bug `FastLoad` re-boost tắt ngay sau 1 frame**: ở frame `509` bật lại boost nhưng `frame_no >= 120` + `fast_frames` khiến nó tắt ngay ở frame `510`.
+  4. **Overhead driver & diagnostic**: `glGetShaderiv`/`glGetProgramiv` đồng bộ ở Run #5–#6 và Mesa GL error checking mặc định.
+
+### 11.2. Thay đổi đã áp dụng (Build HW Test #7 — `megabonk_nx.nro` `7,289,697 B`)
+- **FPS counter góc trái không nền** — `source/mb_overlay.{h,c}`, gọi từ `egl_SwapBuffers_log()` (`source/imports.c`):
+  - Dùng `glScissor` + `glClear` trên FBO 0 (0 shader/texture/VAO side effect, **không có khung nền**), font 5×7 scale 2 tại `(16, 16)` xanh lá `(0.25, 1.0, 0.25)` + bóng đen `(17, 17)`. Bật/tắt nóng bằng `L + R + Minus` (`show_fps=1`).
+- **`MESA_NO_ERROR=1`** (`source/main.c`) & gỡ wrapper `glGetShaderiv`/`glGetProgramiv`/`glEnable` đồng bộ (`source/imports.c`).
+- **`vsync=1|0`** (`source/sd2_config.{h,c}`, `megabonk_nx/config.txt`, `source/android_native_unity.c`, `egl_SwapInterval_log` trong `source/imports.c` & `source/unity_imports.c`).
+- **Fix `FastLoad` re-boost** (`source/sd2_boot.c`): dùng `boost_start_frame` so với frame bắt đầu re-boost (`fast_frames >= 15 || bf >= 120`).
+- **Tách đo `cpu_ms_avg` / `swap_ms_avg`** trong `perf.log` và `[perf]` (`mb_perf_record_swap` đo `eglSwapBuffers`).
+
+### 11.3. Xác minh Ryujinx Canary `1.4.18` Run #7 (`temp/ryujinx_gles3_run7_logs/`)
+- **Overlay**: `temp/ryujinx_gles3_run7_60s.png` và `temp/ryujinx_gles3_run7_fps_crop.png` xác nhận chữ **`60 FPS`** xanh lá sắc nét ở góc trên trái, **không nền** (`160` pixel xanh lá sáng).
+- **Telemetry**: `perf.log` ghi đúng `cpu_ms_avg` & `swap_ms_avg`: `59.64 FPS`, `frame_ms=10.80ms` (`cpu=10.57ms`, `swap=0.23ms`), `MESA_NO_ERROR=1`, `eglSwapInterval req=1 -> applied=1`, `ETC2` `3,120/3,120` fast (`0` mismatch), `0` crash / `0` `|E|`.
+
+---
+
+## 12. Phân tích HW Test #7 & Tối ưu Thuần Code (MT GLES3 — Build HW Test #8)
+
+### 12.1. Phát hiện từ HW Test #7 (`temp/hw_test7_gles3_logs/`, `HANDHELD`, `stock`, `1280×720`, `vsync=1`, `0` crash)
+- **Screenshot Settings → Video mặc định** (`31 FPS` xanh lá góc trái): `Low performance mode=Off`, `Grass=Medium`, `Shadow=Soft`, `Shadow Res=Low`, `AA=x2`, `Soft Particles=On`, `Bloom=Fast`, `Motion Blur=Off`, `Ambient Occlusion=On`. Toàn bộ thiết lập đồ họa, `1280×720`, `oc_mode=stock`, `low_perf=0` được giữ nguyên 100%.
+- **Smoking gun #1 — `ApmCpuBoostMode_FastLoad` bóp GPU về `76.8 MHz`**:
+  - `MainMenu` (`FastLoad` ON, `t=39.9..44.9s`): **`59.42–59.58 FPS`** (`13.71–15.18 ms`, `swap=0.28 ms`).
+  - `MainMenu` (`FastLoad` OFF, `t=49.9..100.0s`): **`29.60–36.28 FPS`** (`26.58–33.43 ms`, `swap=0.33–0.34 ms`).
+  - `GeneratedMap` ngay sau load `14.4s` (`frame 3071`, `FastLoad` re-boost ON): **`8.89–9.52 FPS`** (`101.65–109.08 ms`, `swap=0.20–0.22 ms`).
+  - Ngay khi `FastLoad` tắt (`frame 3297..3967`, `t=151..186.7s`): nhảy thẳng từ **`9.5 → 15.68–24.57 FPS`** (`40.41–63.22 ms`, `swap=0.29–0.33 ms`).
+- **Smoking gun #2 — `gpua` chạm trần `444/448 MB` (99.1%)** gây quét bitmap chậm và tràn allocation sang newlib.
+- **CPU+GPU tuần tự**: đơn luồng GLES3 (`gfx-threading-mode=0`, `gfx-disable-mt-rendering=1`) làm `UnityMain` phải gánh cả render submission và game logic.
+
+### 12.2. Các tối ưu thuần code đã áp dụng (Build HW Test #8)
+1. **Boot-only `FastLoad` & Atomic Swap Counter** — `source/sd2_boot.c`:
+   - Xóa hẳn nhánh `FastLoad` re-boost giữa game; tắt boot boost khi `(frame_no >= 100 && fast_frames >= 5) || frame_no >= 140`.
+   - Chuyển `g_swap_ns_sum`/`g_swap_count` sang `__atomic_fetch_add`/`__atomic_exchange_n` để an toàn khi `UnityGfxDeviceWorker` gọi `eglSwapBuffers` từ Core 1.
+2. **Multi-Threaded GLES3 & Pure `ZIP_STORED` `base.apk`** — `megabonk_nx/assets/bin/Data/boot.config`, `tools/stage_sd.ps1`, `megabonk_nx/base.apk`:
+   - Bật `gfx-disable-mt-rendering=0`, `gfx-threading-mode=1`, `gfx-enable-gfx-jobs=1`, `gc-max-time-slice=3` (`background-job-worker-count=4`).
+   - **Phát hiện bug đóng gói**: `.NET Framework` `ZipArchive` `CompressionLevel.NoCompression` vẫn ghi method `8` (DEFLATE); đã chuyển `tools/stage_sd.ps1` sang Python `zipfile.ZIP_STORED` (`19` entries, `bad_non_stored=0`, `19,082,453 B`).
+3. **Ghim Core, Tăng Worker Stack & Giảm Wakeup Rảnh** — `source/diag.c`, `source/imports.c`, `source/libc_shim.c`:
+   - `diag_set_name()` ghim `UnityGfxDevice`/`Job.worker 0` → `ideal_core=1`, `Job.worker 1`/`Background Job`/`Loading.`/`FMOD` → `ideal_core=2` (`mask=0x7`).
+   - Tăng non-main worker `min_stack` từ `256 KB` → `512 KB` (cho `UnityGfxDeviceWorker` chạy Mesa GLSL/NIR compiler).
+   - Tăng `COND_WAIT_CAP_MS` `16 → 250` và `futex_impl` cap `16 ms → 100 ms`.
+   - Gỡ wrapper `gl_ShaderSource_log` / `shader_fixups` (MVGL cũ), gọi thẳng `glShaderSource`.
+4. **Cache FPS Overlay Rects** — `source/mb_overlay.c`: cache `g_rects[96]`, chỉ rebuild khi `g_fps_val`/`fb_w`/`fb_h` đổi; chỉ gọi `glClearColor` 2 lần/frame (giữ nguyên giao diện xanh lá không nền).
+5. **Cân đối `GPUA` / `OC_POOL` & VSync Mặc Định** — `source/sd2_gpuarena.c`, `source/config.h`, `source/sd2_config.c`, `megabonk_nx/config.txt`, `config.txt.example`:
+   - `GPUA_BYTES`: `448 MB → 480 MB`; `OC_POOL_BYTES`: `704 MB → 672 MB`.
+   - `vsync=0` mặc định (xóa bậc thang VSync 20/30 FPS; giữ nguyên `1280×720`, `oc_mode=stock`, `low_perf=0`).
+
+### 12.3. Xác minh Ryujinx Canary `1.4.18` Run #8 (`temp/ryujinx_gles3_run8_logs/`)
+- **Build**: `megabonk_nx.nro` (`7,289,697 B` / `6.95 MB`), `base.apk` (`19,082,453 B`, pure `ZIP_STORED`), `0` lỗi / `0` warning mới.
+- **MT GLES3**: `[wd] pinned UnityGfxDeviceWorker -> ideal_core=1 mask=0x7 rc=0x0` (TID `244`).
+- **Hiệu năng vs Run #7**:
+  - Run #7 (ST GLES3): `10.80 ms/frame` (`cpu=10.57 ms`, `swap=0.23 ms`).
+  - **Run #8 (MT GLES3)**: **`5.59–5.74 ms/frame`** (`cpu=5.39–5.55 ms`, `swap=0.19–0.20 ms`) — **giảm ~48% thời gian frame main-thread (~1.9× nhanh hơn!)**, `59.66–59.72 FPS`.
+- **Kiểm tra khác**: `eglSwapInterval req=1 -> applied=0`, `gpua` `480 MB` (`live=393 MB`, `peak=478 MB` — hết spill!), `oc` `672 MB` (`peak=455 MB`), `ETC2` `3,120/3,120` fast (`0` mismatch), `GC` `30/24` ack OK, `AAudio` `48 kHz` OK, `FastLoad OFF at frame 100`, `dt=0.01666–0.01675s`, **`0` `crash.log`**, **`0` Ryujinx `|E|`**.
+- **Screenshot**: `temp/ryujinx_gles3_run8_60s.png` — sáng rõ, `59 FPS` xanh lá không nền nét góc trái.
+
+---
+
+## 13. Phân tích HW Test #8, Real 2-Pass GCC 16.1.0 PGO, `1152×648` & Hot-Path Fixes (Build HW Test #9)
+
+### 13.1. Số liệu thực tế HW Test #8 (`temp/hw_test8_gles3_logs/`, `HANDHELD`, `1280×720`, `vsync=0`, `oc_mode=stock`, `0` crash)
+- **Đã xóa sạch cú tụt `9.5 FPS`** khi vào `GeneratedMap` (bỏ `FastLoad` re-boost hiệu quả 100%!).
+- `MainMenu`: `59.4 FPS` (`FastLoad` ON) → **`29.3–37.9 FPS`** (`FastLoad` OFF).
+- `GeneratedMap` (`MapForest`): **`16.7–23.5 FPS`** (`42.2–59.2 ms/frame`, `swap=0.23–0.34 ms`).
+- **Lưu ý quan trọng**: log ghi `[clocks] oc_mode=stock` (`oc=0`), nên wrapper **không** tự nâng xung; nếu người dùng bật `sys-clk` bên ngoài, build trước chưa có readout MHz thực. Ngoài ra `perf.log` vẫn còn 3–4 cửa sổ khóa `49.83–49.87 ms` (`19.93–19.94 FPS`) vì `switch-mesa` `nwindow` / Unity VSync nội bộ ở `1280×720`.
+- `gpua`: peak `476/480 MB` (đã hấp thụ đủ buffer trước đây bị spill sang newlib); `OC`: peak `492/672 MB`.
+- **Giới hạn của PGO cần ghi rõ**: GCC PGO tối ưu code wrapper (`megabonk_nx.nro`: `jni_fake`, `libc_shim`, `imports`, `unity_jni`, `mb_etc2_fast`, `sd2_gpuarena`, `mb_overlay`, `opensles`, `wod_aaudio`), **không** biên dịch lại các binary dựng sẵn (`libunity.so`, `libil2cpp.so`, `switch-mesa` `libEGL.a`).
+
+### 13.2. Các thay đổi đã áp dụng (Build HW Test #9 — `megabonk_nx.nro` `7,297,889 B`)
+1. **Độ phân giải mặc định `1152×648` (-19% pixels / RT & SSAO bandwidth, đúng tỷ lệ 16:9)** — `source/config.h`, `source/sd2_config.c`, `megabonk_nx/config.txt`, `config.txt.example`, `source/mb_jni.c`:
+   - Đổi `CP_FORCE_SCREEN_W/H` & `CP_DOCKED_SCREEN_W/H` sang `1152×648`.
+   - Override `Screenmanager Resolution Width/Height` trong `mb_pref_get_int()` để `prefs.kv` cũ (`1280`/`720`) trên SD không ghi đè `1152×648`.
+2. **1-Draw-Call Cached VAO FPS Overlay** — `source/mb_overlay.c`:
+   - Chuyển sang `#include <GLES3/gl3.h>`, shader `#version 100`, 1 VAO/VBO (5 float/vert: `x, y, r, g, b`), chỉ upload lại khi đổi FPS/FB size, phát **duy nhất 1 `glDrawArrays(GL_TRIANGLES)`** mỗi frame (thay thế 80–100 `glScissor`+`glClear` gọi `u_blitter`). Có fallback scissor-clear nếu shader fail.
+3. **64-Bit L1D-Resident GPU Arena Bitmap** — `source/sd2_gpuarena.c`:
+   - Đổi `uint8_t *gpua_used` (`120 KB`) → `uint64_t *gpua_bits` (**`15 KB`, nằm gọn trong Tegra X1 32 KB L1D cache**), bỏ qua nguyên word đầy `~0ULL`, nhảy thẳng bit `0` bằng `__builtin_ctzll`, khóa `gpua_lock` quanh `gpua_runlen[i]` trong `__wrap_realloc`.
+4. **Dành riêng Core 1 cho `UnityGfxDeviceWorker`** — `source/diag.c`:
+   - Chỉ `UnityGfxDevice` được ghim `ideal_core=1`; `Job.worker 0` chuyển sang `ideal_core=2` cùng `Job.worker 1`/`Background Job`/`Loading.`/`FMOD` (`mask=0x7`).
+5. **Read-Only Live Hardware Clocks Probe** — `source/nx_clocks.{h,c}`, `source/sd2_boot.c`:
+   - `nx_clocks_log_live()` đọc `PcvModuleId_CpuBus`, `PcvModuleId_GPU`, `PcvModuleId_EMC` **chỉ đọc** (không gọi `clkrstSetClockRate`; ở `oc_mode=stock` tự `clkrstExit()` ngay nên không đụng `sys-clk`). Gọi lúc boot và ngay sau `FastLoad OFF`.
+6. **Gỡ Flush Đồng Bộ & Branch Hints** — `source/util.c`, `source/libc_shim.c`, `source/imports.c`:
+   - Bỏ `[loop]`, `[io]`, `[gfx]` khỏi danh sách `fflush()` đồng bộ trong `log_is_important()` (vẫn flush định kỳ 2s + khi save/crash).
+   - Thêm `MB_LIKELY`/`MB_UNLIKELY` trên hot path của `futex_impl`, `pthread_mutex_lock_fake`, `pthread_mutex_unlock_fake`, `pthread_cond_wait_fake`.
+7. **Real 2-Pass GCC 16.1.0 PGO + `-O3`** — `Makefile`, `source/sd2_boot.c`:
+   - Đổi `-O2` → `-O3 -fno-omit-frame-pointer -ffunction-sections -fdata-sections` + `-Wl,--gc-sections` (giữ `-fno-omit-frame-pointer` để backtrace `x29` vẫn chuẩn).
+   - **Fix lỗi đường dẫn `libgcov` trên Windows host**: `aarch64-none-elf-gcc` nhúng `pgo_data\E~\!port\Megabonk\temp\build\*.gcda` với `\`, trong khi `libgcov` trên Switch tìm `/`. Giải quyết gọn bằng `-fprofile-prefix-path='E:\!port\Megabonk\temp\build'` + `__wrap_fopen` (chỉ có trong `PGO=gen`) chuyển `\` → `/` cho file `.gcda`.
+   - Pass 1 (Ryujinx, dump tại `frame 600`): thu đủ **`34/34` file `.gcda` (`112,680 B`)** trong `temp/pgo_data/`.
+   - Pass 2 (`make PGO=use -j4` với `-Wno-error=coverage-mismatch` cho duy nhất `cp_boot_and_run` vì có `#ifdef MB_PGO_GEN`): **33/34 file khớp 100%**, bản production `7,297,889 B` chứa **`0` symbol `__gcov_init`/`__gcov_dump`/`__wrap_fopen`**.
+
+### 13.3. Xác minh Ryujinx Canary `1.4.18` Run #9 (`temp/ryujinx_gles3_run9_logs/`)
+- **`ETC2` decode tăng tốc 1.59×** nhờ `-O3` + PGO: `2,915.4 ms` (Run #8) → **`1,834.1 ms`** (`3,120/3,120` fast bit-exact, `0` mismatch).
+- **Resolution `1152×648`**: xác nhận đồng nhất ở `cfg`, `nwindow`, `Screenmanager Resolution Width/Height`, và `perf.log`.
+- **1-draw-call VAO overlay**: [ryujinx_gles3_run9_60s.png](file:///e:/!port/Megabonk/temp/ryujinx_gles3_run9_60s.png) — chữ **`60 FPS`** xanh lá sắc nét góc trái không nền, `Photosensitivity Warning` + `CONFIRM` sáng chuẩn, không crop/méo.
+- **Hiệu năng & ổn định**: **`59.68–59.73 FPS`** (`5.61–5.90 ms/frame`, `cpu=5.40–5.70 ms`, `swap=0.19–0.20 ms`), `UnityGfxDeviceWorker` riêng Core 1 (`rc=0x0`), `gpua=391/476 MB` (`480 MB` cap), `GC 30/24` OK, `AAudio 48 kHz` OK, `dt=0.01669s`, `vsync=0`, **`0` `crash.log`**, **`0` Ryujinx `|E|`**.
+
+---
+
+## 14. Phân tích HW Test #9, `1072×603`, Sửa Khựng Save & Bản `PGO=gen` Thu Profile Cảnh 3D Nặng (Build HW Test #10)
+
+### 14.1. Phát hiện chính từ HW Test #9 (`temp/hw_test9_gles3_logs/`, `HANDHELD`, `1152×648`, `vsync=0`, `0` crash)
+- **Live clock probe phát hiện Switch đang chạy stock clock**:
+  - `[clocks] live hw: CPU=1020 MHz GPU=307 MHz EMC=1331 MHz (oc_mode=0)` (cả lúc boot lẫn sau `FastLoad OFF`)!
+- **Cải thiện đo được so với HW Test #8 (`1280×720`)**:
+  - `ETC2` decode: `1,315.0 ms` → **`719.0 ms`** (**1.83× nhanh hơn!**)
+  - `MainMenu`: `29.3–37.9 FPS` → **`51.1–59.6 FPS`** (**+50%!**)
+  - `GeneratedMap`: `16.7–23.5 FPS` → **`19.4–27.1 FPS`** (`36.6–51.2 ms/frame`, `swap=0.23–0.39 ms`).
+- **3 điểm nghẽn còn lại đã xác định từ log**:
+  1. **Khựng `225–395 ms` mỗi khi lưu `stats.json`/`config.json`**: `commit_write_fd()` gọi `fsdevCommitDevice("sdmc")` đồng bộ ngay trên main thread mỗi lần đóng file ghi!
+  2. **Spam 1 Hz `Unity: OpenBonk leaderboard queue could not be saved`**: vì mang prefix `Unity:`, mỗi giây lại kích hoạt `fflush(g_logf)` đồng bộ.
+  3. **Boot `FastLoad` tắt ở `frame 100`**, trước khi xong màn load `frame 122` (`22.8s`).
+
+### 14.2. Thay đổi đã áp dụng (Build HW Test #10 — `PGO=gen`, `7,711,585 B`)
+1. **Độ phân giải mặc định `1072×603`** (-13.4% pixel vs `1152×648`, -29.9% vs `1280×720`) — `source/config.h`, `source/sd2_config.c`, `megabonk_nx/config.txt`, `config.txt.example` (`mb_jni.c` tự override `Screenmanager Resolution Width/Height`).
+2. **Xóa khựng save `225–395 ms`** — `source/libc_shim.c`: gỡ `fsdevCommitDevice("sdmc")` khỏi `commit_write_fd()` (giữ `nx_sd_dirty=1`, commit định kỳ mỗi 600 frame và ngay khi HOME/exit qua `nx_applet_hook`).
+3. **Lọc spam leaderboard 1 Hz** — `source/util.c`: thêm `"OpenBonk leaderboard queue could not be saved"` vào `debug_log_is_noisy()`.
+4. **Kéo dài boot-only `FastLoad`** — `source/sd2_boot.c`: tắt ở `(frame_no >= 160 && fast_frames >= 20) || frame_no >= 240` (vẫn boot-only, không bao giờ re-boost trong gameplay).
+5. **Telemetry xung nhịp live mỗi 5s** — `source/nx_clocks.{h,c}`, `source/sd2_boot.c`: thêm `nx_clocks_get_live()` (chỉ đọc, không đụng `sys-clk`), ghi thêm `clk=CPU/GPU/EMC` vào `[perf]` và cột `,clk_cpu,clk_gpu,clk_emc` vào `perf.log`.
+6. **Hệ thống dump PGO tối ưu cho Switch thật (0 CFG mismatch ở Pass 2!)** — `source/sd2_boot.c`, `source/main.c`, `source/sd2_input.c`:
+   - Tách `mb_pgo_dump_now(reason)` (`__gcov_dump` + `__gcov_reset` + `fsdevCommitDevice("sdmc")`, có `Mutex` chống đụng độ) và `mb_pgo_tick(frame_no)` dạng `noinline` gọi vô điều kiện ở cả `PGO=gen` và `PGO=use`.
+   - Tự xuất mỗi **`900` frame**, khi bấm **`L + R + Plus`**, khi bấm **HOME / mất focus** (`nx_applet_hook`), và khi thoát sạch.
+
+### 14.3. Xác minh Ryujinx Canary `1.4.18` Run #10 (`temp/ryujinx_gles3_run10_logs/`)
+- `1072×603` (chiều cao lẻ): render nét 100%, không crop/méo/lệch stride ([ryujinx_gles3_run10_60s.png](file:///e:/!port/Megabonk/temp/ryujinx_gles3_run10_60s.png)), `60 FPS` xanh lá không nền chuẩn, `perf.log` ghi `1072x603,0,0,0`.
+- **PGO export**: `[pgo] dumped & committed .gcda (periodic-900f)`, **`34/34` file `.gcda` (`113,016 B`)**.
+- **`FastLoad`**: `OFF at frame 160`. Ổn định: `59.6 FPS` (`5.60–6.33 ms/frame` ngay cả khi đang chạy `PGO=gen`), `ETC2 3,120/3,120` fast (`0` mismatch), `GC 30/24` OK, `AAudio 48 kHz` OK, **`0` `crash.log`**, **`0` `|E|`**.
+- Đã xóa `megabonk_nx/pgo_data/` sau Run #10 để không lẫn profile Ryujinx với profile cảnh 3D nặng thu trên Switch thật.
+
+---
+
+## 15. Kết quả HW Test #10 (Switch PGO Pass 1) & Final Release Build (`PGO=use` + Crash-Only Config)
+
+### 15.1. Số liệu thực tế HW Test #10 (`temp/hw_test10_gles3_logs/`, `1072×603`, `HANDHELD`, `vsync=0`, `PGO=gen`, `0` crash)
+- Thời lượng chạy: **`424.6s` (~7 phút), `10,585` frame**, **`0` crash**.
+- Xung nhịp thực tế đo liên tục mỗi 5s:
+  - Lúc boot (`FastLoad` ON): `CPU=1785 MHz / GPU=76 MHz / EMC=1331 MHz` (`FastLoad OFF at frame 160`).
+  - Toàn bộ gameplay (`t=34.3..424.6s`): **`CPU=1020 MHz / GPU=307 MHz / EMC=1331 MHz`** (`oc_mode=0`).
+- FPS thực tế **ngay cả khi còn mang overhead `PGO=gen` ở stock clock**:
+  - `MainMenu`: **`46.0–54.1 FPS`** (`10.2–12.8 ms`).
+  - Early/mid `GeneratedMap`: **`37.4–54.0 FPS`** (`15.1–26.5 ms`).
+  - Steady heavy combat: **`23.1–34.0 FPS`** (late swarm `17.4–24.1 FPS`).
+- Profile thu được (`temp/hw_test10_pgo_data/` & `temp/pgo_data/`): **`34/34` file `.gcda` (`113,800 B`, `0` file 0-byte)** qua `periodic-900f` (11 lần) + `hotkey-LR+Plus` + `applet_hook` + `shutdown`.
+- `gpua`: peak `475/480 MB` (ổn định 100%); `ETC2`: `3,120/3,120` fast bit-exact (`1,507.6 ms` khi có instrumentation).
+
+### 15.2. Final Release Build (`megabonk_nx.nro` `7,310,177 B`) & Crash-Only Config
+- **Config Release (`log=0`, `debug=0`)**:
+  - `source/sd2_config.c`, `megabonk_nx/config.txt`, `config.txt.example`: mặc định `log=0`, `debug=0` (giữ `width=1072`, `height=603`, `vsync=0`, `oc_mode=stock`, `show_fps=1`, `low_perf=0`, `lua_mods=1`).
+  - `source/util.c`: `crashPrintf()` chỉ mirror sang `megabonk_nx.log` khi `sd2_config.log != 0`; ở Release mode, crash **chỉ ghi duy nhất `logs/crash.log`**.
+  - `source/main.c` & `source/sd2_boot.c`: bỏ qua `diag_watchdog_start()`/`stop()` và telemetry 5s (`mallinfo`/`clkrst`) khi `log=0` để giải phóng hoàn toàn overhead nền.
+- **Build**: `make PGO=use -j4` bằng profile Switch thật (`31/34` file khớp 100%, duy nhất 3 hàm có gate Release `main`/`cp_boot_and_run`/`crashPrintf` tự bỏ qua mismatch), **`0` error**, **`0` symbol `__gcov_init`/`__gcov_dump`/`__gcov_reset`/`__wrap_fopen`**.
+
+### 15.3. Xác minh Ryujinx Canary `1.4.18` Run #11 (Release)
+- `megabonk_nx/logs/`: **`0` file** (không tạo `megabonk_nx.log`, `perf.log`, `stall.log`, `crash.log`, `pgo_data/`).
+- Screenshot [ryujinx_gles3_run11_60s.png](file:///e:/!port/Megabonk/temp/ryujinx_gles3_run11_60s.png): sáng rõ, `60 FPS` xanh lá nét góc trái không nền, `1072×603` chuẩn tỷ lệ.
+- Log Ryujinx (`temp/ryujinx_gles3_run11_emu.log`): **`0` lỗi `|E|`**.

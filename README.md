@@ -1,0 +1,172 @@
+<p align="center"><img width="240" height="240" alt="icon" src="icon.jpg" /></p>
+
+<p align="center">
+  <a href="https://ko-fi.com/banhmi93p"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi"></a>
+</p>
+
+# Megabonk — Nintendo Switch Port (`megabonk_nx`)
+
+> Compatibility loader / wrapper for running **Megabonk** (from the unofficial **OpenBonk `0.1.45-beta` Android `arm64-v8a`** Unity `2023.2.22f1` / IL2CPP v29 / OpenGL ES 3 build via `switch-mesa`) on **Nintendo Switch** (Atmosphère CFW).
+>
+> - **Author / Maintainer:** [Bánh Mì (BanhMi93P)](https://github.com/BanhMi93P)
+> - **Release Version:** `1.0`
+> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.zip` / `megabonk_nx.nro`)](https://github.com/BanhMi93P/megabonk-nx/releases)
+> - **Current Status:** `v1.0` — Boots cleanly into `MainMenu` and `GeneratedMap` (`MapForest`) with **100% default in-game graphics**, **`1072×603`** default render resolution (`vsync=0`), **multi-threaded GLES3** (`UnityGfxDeviceWorker` pinned to dedicated **Core 1**), **3-core fast ETC2/EAC decoder** (`719 ms` for `175.76 MPix` on Switch hardware, bit-exact verified), **64-bit L1D GPU arena** (`480 MB`), **`23/23` `64 MB` allocator region patch**, **Switch-trained `-O3` + 2-Pass GCC 16.1.0 PGO** (`10,585` frames of real Switch heavy-3D combat), **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash). Tested **7 minutes / `10,585` frames, `0` crashes** (`46–54 FPS` `MainMenu`, `37–54 FPS` early/mid gameplay, `23–34 FPS` steady combat at stock `1020/307/1331 MHz` even during PGO instrumentation).
+
+---
+
+## ⚠️ Copyright & Legal Notice
+
+This repository **ONLY contains the open-source loader/wrapper code** — it contains **NO** copyrighted APKs, OBBs, game binaries (`.so`), assets, audio, or proprietary data from *Megabonk* or *OpenBonk*.
+To play on your Nintendo Switch, you **must supply your own legally obtained Android APKs** matching the exact versions listed below.
+
+---
+
+## 1. Preparing Required Game Files
+
+### Required APK Versions (Exact Match Required)
+This port combines the **latest bug-fix runtime binaries/assets** from **`OpenBonk 0.1.45.apk`** with the **game data OBB** bundled inside **`OpenBonk-v0.1.37-beta-full-apkvision.apk`**:
+
+1. **Fix APK (Runtime Binaries & Assets):**
+   - **File:** **`OpenBonk 0.1.45.apk`** (`versionName: 0.1.45-beta`, `arm64-v8a`)
+   - **Where to download:** Official OpenBonk GitHub Releases — **https://github.com/martin2844/OpenBonk/releases**
+   - **Provides:** `libunity.so`, `libil2cpp.so`, `libmegabonk_lua.so`, and `assets/bin/Data/*`.
+2. **Data APK (Full OBB Game Data):**
+   - **File:** **`OpenBonk-v0.1.37-beta-full-apkvision.apk`** (`com.megabonk.nativeport.splittest`)
+   - **Where to download:** **APKVision** (search for `OpenBonk v0.1.37 APKVision`)
+   - **Provides:** `assets/main.39.com.megabonk.nativeport.splittest.obb` (`374,365,435 B` / `356.83 MB`, **SHA-256:** `5e57197c6ed213095b3dc66fb518b9d1cfd6318d8961baed50a7a187383e445d` — verified **byte-identical** to `0.1.45`'s expected OBB!).
+
+> **Important:** Other APK versions or 32-bit `armeabi-v7a` builds have different `libunity.so` / `libil2cpp.so` offsets and are **not supported**. `tools/stage_sd.ps1` automatically discards APKVision wrapper libs (`libAPKVISION.so`, `libstub.so`) and unused Android launcher/migration files.
+
+### Option A — Automated Staging Script (Recommended, Windows PowerShell)
+Requires **Windows PowerShell 5.1+** and **Python 3** (used to write a true pure-`STORED` method-0 `base.apk`, since .NET Framework `NoCompression` writes method-8 DEFLATE):
+
+```powershell
+.\tools\stage_sd.ps1 -FixApkPath "C:\path\to\OpenBonk 0.1.45.apk" -DataApkPath "C:\path\to\OpenBonk-v0.1.37-beta-full-apkvision.apk"
+```
+
+This script automatically:
+1. Extracts the 3 runtime `arm64-v8a` libraries (`libunity.so`, `libil2cpp.so`, `libmegabonk_lua.so`).
+2. Writes the optimized multi-threaded GLES3 `assets/bin/Data/boot.config` (`gfx-disable-mt-rendering=0`, `gfx-threading-mode=1`, `gfx-enable-gfx-jobs=1`, `gc-max-time-slice=3`, `background-job-worker-count=4`).
+3. Repacks the 19 runtime `assets/*` entries into a **pure `ZIP_STORED` (method 0) `base.apk`** (`~18.2 MB`) required by Unity `2023.2` `ApkAddCentralDirectory`.
+4. Extracts and **SHA-256 verifies** `obb/main.39.com.megabonk.nativeport.splittest.obb`.
+5. Creates `files/`, `cache/`, `shader_cache/`, `logs/`, and default Release `config.txt`.
+
+### Option B — Manual File List
+- From **`OpenBonk 0.1.45.apk`**:
+  - `lib/arm64-v8a/libunity.so`
+  - `lib/arm64-v8a/libil2cpp.so`
+  - `lib/arm64-v8a/libmegabonk_lua.so` (optional Lua mods)
+  - `assets/*` (excluding `assets/dexopt/`, `assets/openbonk-diagnostic/`, `assets/openbonk-migrations/`) repacked as a **pure `ZIP_STORED` (method 0)** `base.apk`, with loose `assets/bin/Data/boot.config`.
+- From **`OpenBonk-v0.1.37-beta-full-apkvision.apk`**:
+  - `assets/main.39.com.megabonk.nativeport.splittest.obb` → `obb/main.39.com.megabonk.nativeport.splittest.obb`.
+
+---
+
+## 2. Nintendo Switch SD Card Directory Structure
+
+Download `megabonk_nx-v1.0.zip` (extract directly to `sdmc:/`) or `megabonk_nx.nro` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the staged game files so your SD card looks like this:
+
+```text
+sdmc:/
+└── switch/
+    └── megabonk_nx/
+        ├── megabonk_nx.nro       <-- Switch homebrew executable (from Release)
+        ├── config.txt            <-- Release settings (auto-created if missing)
+        ├── base.apk              <-- Pure ZIP_STORED assets archive (from stage_sd.ps1)
+        ├── libunity.so           <-- From OpenBonk 0.1.45.apk (lib/arm64-v8a/)
+        ├── libil2cpp.so
+        ├── libmegabonk_lua.so    <-- Optional (Lua mods)
+        ├── assets/
+        │   └── bin/Data/boot.config
+        ├── obb/
+        │   └── main.39.com.megabonk.nativeport.splittest.obb  <-- From v0.1.37 APK
+        ├── files/                <-- Local saves (auto-created)
+        ├── cache/                <-- Temp cache (auto-created)
+        ├── shader_cache/         <-- Shader cache dir (auto-created)
+        └── logs/                 <-- Crash-only by default (crash.log on crash)
+```
+
+> **Important Runtime Notes:**
+> - **Full RAM Required:** Launch in **Full RAM mode** (hold **`R`** while opening any installed title, or use your own NSP forwarder). Applet Mode (Album) does **not** have enough RAM and will refuse to launch.
+> - **Offline Features:** Android launcher/online services (Steam Login/Cloud/Depot, Online Leaderboards, Mod Catalog downloads, APK auto-updater) are stubbed cleanly for offline Switch play.
+
+### `config.txt` Options
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `log` | `0` / `1` | `0` | Normal/perf/watchdog logging (`0`=Release off; `logs/crash.log` **always** writes on crash) |
+| `debug` | `0` / `1` | `0` | Verbose JNI/OpenBonk/boot trace logging |
+| `fps` | `30` / `60` | `60` | Target frame rate cap |
+| `vsync` | `0` / `1` | `0` | VSync (`0` avoids 20/30 FPS staircase drops) |
+| `width` / `height` | e.g. `1280` / `720`, `1152` / `648`, `1072` / `603`, `960` / `540` | `1072` / `603` | Render resolution (16:9) |
+| `oc_mode` | `stock` / `mild` / `high` | `stock` | Clock profile (`mild`: `1224/460.8 MHz`, `high`: `1581/768 MHz`) |
+| `show_fps` | `0` / `1` | `1` | Built-in transparent green FPS HUD (`L + R + Minus` to toggle) |
+| `low_perf` | `0` / `1` | `0` | OpenBonk `low_performance_mode` hint (`1` caps short side to 480p) |
+| `lua_mods` | `0` / `1` | `1` | Load `libmegabonk_lua.so` for local Lua mods |
+| `vk_diag` | `0` / `1` | `0` | Extra diagnostics for the legacy Vulkan branch |
+| `trace_files` | `0` / `1` | `0` | Extra file I/O tracing |
+
+---
+
+## 3. Controls
+
+The wrapper implements OpenBonk's native **`OpenBonkGameActivity`** JNI bridge (`pollOpenBonkInput` / `getOpenBonkControllerButtons`) and forces **Controller Mode** (`megabonk_launcher_touch_mode=0`) so on-screen touch buttons stay hidden.
+
+### Joy-Con / Pro Controller
+| Switch Control | Mapping |
+|---|---|
+| **Left Stick** | Move (`stickX` / `stickY`) |
+| **Right Stick** | Camera / Look (`lookX` / `lookY`) |
+| **D-Pad** | Navigate Menus / Hat (`hatX` / `hatY`) |
+| **A / B / X / Y** | Gamepad `A` / `B` / `X` / `Y` |
+| **L / R** | `L1` / `R1` |
+| **ZL / ZR** | `L2` / `R2` |
+| **+** (Plus) / **-** (Minus) | Start / Select |
+| **L + R + Minus** | Toggle built-in green FPS counter (`show_fps`) |
+| **Touchscreen** | Direct multi-touch passthrough for UI |
+
+---
+
+## 4. Building from Source (Developers)
+
+### Requirements (Windows)
+- **devkitPro / devkitA64** (`C:\devkitPro`) with `libnx`, `switch-mesa`, `switch-zlib`, `switch-sdl2`, and `elf2nro`.
+- **Python 3** (for `tools/gen_assets.py` and `tools/stage_sd.ps1`, plus Pillow `PIL` for icon conversion).
+- **Windows PowerShell 5.1+**.
+- Place `icon.jpg` in the repository root before building.
+
+> Note: Release builds include an optional private 4-second startup splash module (`startup.png`, `source/mb_startup.h`, `source/mb_startup.c`, `source/mb_startup_blob.h`) excluded from the public repository via `.gitignore`. All references are guarded by `#if __has_include("mb_startup.h")`, so cloning and building from source works cleanly out of the box.
+
+### Build Commands (PowerShell)
+```powershell
+$env:TMP  = "$PWD\temp"
+$env:TEMP = "$PWD\temp"
+.\tools\build.ps1
+```
+
+Optional 2-Pass GCC PGO build:
+```powershell
+# Pass 1: build instrumented NRO (exports 34 .gcda files on Switch via 900f auto-dump, L+R+Plus, or HOME)
+make PGO=gen -j4
+# Pass 2: copy pgo_data/*.gcda -> temp/pgo_data/ and build final optimized NRO
+make PGO=use -j4
+```
+
+---
+
+## 5. Troubleshooting & Logs
+
+- **Release default (`log=0`):** Zero normal/perf/watchdog log files are written during gameplay. If a crash occurs, ARM64 registers, backtrace, and `.so` RVA offsets are **still written automatically to `sdmc:/switch/megabonk_nx/logs/crash.log`**.
+- **Full debug logging:** Set `log=1` (and optionally `debug=1`) in `config.txt` to enable:
+  - `logs/megabonk_nx.log` (rotated to `.prev` each launch)
+  - `logs/perf.log` (5-second CSV telemetry including `cpu_ms_avg`, `swap_ms_avg`, `gpua`, and live `clk_cpu/clk_gpu/clk_emc` MHz)
+  - `logs/stall.log` (independent watchdog dump if a frame stalls `>= 8s`)
+- **SaltyNX / NX-FPS not showing FPS?** SaltyNX only hooks retail NVN games and cannot inject into static `switch-mesa` `.nro` homebrew. Use the built-in FPS counter (`show_fps=1`, toggle with **`L + R + Minus`**).
+- **Save Data:** Preferences are stored in `sdmc:/switch/megabonk_nx/prefs.kv`, and game saves are stored in `sdmc:/switch/megabonk_nx/files/`.
+
+---
+
+## Credits & License
+- **Game & Android Port:** *Megabonk* & **OpenBonk** ([martin2844/OpenBonk](https://github.com/martin2844/OpenBonk)).
+- **Switch Wrapper Lineage:** [BanhMi93P/heros-adventure-nx](https://github.com/BanhMi93P/heros-adventure-nx), [BanhMi93P/wod-nx](https://github.com/BanhMi93P/wod-nx), [BanhMi93P/miside-nx](https://github.com/BanhMi93P/miside-nx), [LaLemniscata/sd2-nx](https://github.com/LaLemniscata/sd2-nx), [simplePsyduck/cwkingdom_nx](https://github.com/simplePsyduck/cwkingdom_nx), `cloverpit_nx`, and upstream `so-loader` by Andy Nguyen (TheFloW), fgsfds, and Rinnegatamante (MIT License — see [LICENSE](LICENSE)).
+- **Graphics & Runtime:** `libnx` (devkitPro) and `switch-mesa` (OpenGL ES 3).
