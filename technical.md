@@ -581,3 +581,124 @@ nouveau/horizon: VA teardown free 0x1ffff80000 failed: 0x195c; quarantining VA r
   - `EMU_ERR_LINES=0`.
 - **Ryujinx Run #13B (Release `log=0, debug=0`, 55s — `temp/ryujinx_v102_rel_emu.log`)**:
   - `Megabonk v1.0.2`, shader compile OK, `RUN13B_LOGS_COUNT=0`, `RUN13B_EMU_ERR_LINES=0`.
+
+---
+
+## 18. Migration sang Native `deko3d` (`dkgles3` + DKPK v3) & Sửa lỗi cắt 1/2 nút UI
+
+### 18.1. Kiến trúc Dual-Backend & Offline Shader Pack
+- Port **`source/dkgles3/`** (9 file từ `BanhMi93P/9dragons-nx v1.0.9`, DKPK v3 hỗ trợ tối đa 15 `std140` UBO blocks, 4 MRTs, `1,024` FBOs, `12,288` textures, MSAA, instancing, native BC1-BC7 / ETC2 / ASTC).
+- `Makefile` hỗ trợ song song `BACKEND ?= deko3d` (`-DMB_BACKEND_DEKO3D=1 -ldeko3d`, `temp/build-deko3d`) và `BACKEND=mesa` (giữ nguyên để rollback).
+- Tích hợp `#ifdef MB_BACKEND_DEKO3D` trên 9 file (`imports.c`, `unity_imports.c`, `libc_shim.c`, `nx_pointer.c`, `sd2_gpuarena.c`, `mb_etc2_fast.c`, `mb_overlay.c`, `main.c`, `sd2_boot.c`).
+- Đóng gói offline **`megabonk_nx/shaders.dkpack`** bằng [tools/build_mb_dksh_pack.py](file:///e:/!port/Megabonk/tools/build_mb_dksh_pack.py) + patched `uam.exe` (`UAM_BANJO_FLAGS=0`):
+  - `base.apk` + OBB + 3 shader runtime (`runtime_shaders/sh_813d05e47e66eba7_vs.glsl`, `sh_8921503549179fa4_fs.glsl`, `sh_34a0c600fbc4e424_vs.glsl`).
+  - **`OK=2400 FAIL=9 (99.6%)`**, `4,798` entries (gồm 2 fallback), **`16,147,896 B` (`15.40 MB`)**.
+- Pool GPU (`dk_internal.h`): `DK_IMAGE_POOL_SIZE = 256 MB`, `DK_DATA_POOL_SIZE = 96 MB`, `DK_CODE_POOL_SIZE = 24 MB`.
+
+### 18.2. Chẩn đoán & Sửa lỗi mọi nút UI bị cắt dọc mất 50% chiều rộng
+- **Hiện tượng**: Trên `deko3d` Runs #1–#2, tất cả các nút (`CONFIRM`, `PLAY`, `SETTINGS`, `ENEMIES`, `DISCORD`, `CREDITS`, `EXIT`) bị cắt dọc phẳng ở đúng 50% chiều rộng của chính nó (`CONFIRM`: `x=597..647`, `50/103 px`; chữ bên trong dùng `st=EQUAL ref=1` từ stencil mask của nút nên bị cắt theo đúng đường đó).
+- **Quá trình khoanh vùng**:
+  1. `[ui_diag]` frame 250 xác nhận nút 9-slice `#8` (`prog=35`, `vs=4a8da6a3aa6bc329`, `fs=8e6adf1f11c48c3e` = `1e75f2cea081c7d4_fs.glsl`, `tex0=412`) có đủ 36 đỉnh đối xứng `x=[-108.01..108.01]`, `uv=[0..1]`, `cull=0`, `sc=0`, `dp=GL_ALWAYS`, `_ClipRect=(-inf,-inf,inf,inf)`, `_MainTex_ST=(1,1,0,0)`.
+  2. Dump và giải mã `tex412.bin` (`32×32`, `GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC = 0x9279`, `DkImageFormat_RGBA_ETC2_sRGB = 129`, `1,024 B`): alpha đầy đủ 100% đối xứng toàn bộ phần ruột (`b(1..6,4) = ff00000000000000`).
+  3. Binary-search test (`RG_TEST`) ghi đè riêng `tex0=412` thành `32×32 DkImageFormat_RGBA8_Unorm_sRGB` (trái đỏ, phải xanh lá): **tất cả 6 nút hiển thị ngay đủ 100% chiều rộng và chữ nguyên vẹn** ([ryujinx_deko3d_rg_test.png](file:///e:/!port/Megabonk/temp/ryujinx_deko3d_rg_test.png)).
+- **Nguyên nhân gốc**: Texture ETC2/EAC kích thước nhỏ (`<64px`, ví dụ `32×32` = `8×8` block / `128 B` mỗi hàng block) bị mất nửa phải (`u >= 0.5`) trên `deko3d` + Ryujinx (AMD Vulkan software ETC2 decoder), trong khi texture `>=64×64` (`tex0=740`, cây, rương, tượng, lò vi sóng) render bình thường.
+- **Giải pháp sạch**:
+  - `source/mb_etc2_fast.c`: tách & export `mb_etc2_decode_gl(gl_fmt, w, h, src, src_size, dst_rgba)` dùng chung cả `deko3d` & `mesa`, đồng thời sửa trường hợp `mult == 0` của EAC 8-bit (`alpha[p] = (uint8_t)base` theo ES 3.0 §C.1.4).
+  - `source/dkgles3/dk_internal.h`: thêm `uint8_t sw_etc2` vào `DkGlesTexture`.
+  - `source/dkgles3/dk_resources.c`: tự động chuyển texture ETC1/ETC2/EAC có `w < 64 || h < 64` sang `DkImageFormat_RGBA8_Unorm` / `DkImageFormat_RGBA8_Unorm_sRGB` và giải mã CPU qua `mb_etc2_decode_gl` trong `upload_comp_tex()`. Giữ nguyên native compressed ETC2 cho mọi texture `>=64×64`.
+  - Đã gỡ toàn bộ log debug tạm (`[ui_diag]`, `[tex412]`, `RG_TEST`, `tex%u.bin`).
+
+### 18.3. So sánh Benchmark Ryujinx (`switch-mesa` `v1.0.2` vs `deko3d` Run #3)
+
+| Chỉ số | `switch-mesa` (`v1.0.2` Run #13A) | `deko3d` (`dkgles3` Run #3) | Thay đổi |
+|---|---|---|---|
+| **Kích thước `megabonk_nx.nro`** | `7,314,273 B` (`6.98 MB`) | **`2,009,953 B` (`1.92 MB`)** | **-72.5%** |
+| **Shader pack rời** | Không (GLSL compile runtime) | `shaders.dkpack` (`15.40 MB`) | Offline |
+| **VRAM / Image pool** | `gpua` peak `475/480 MB` (HW) | **`img=193/256 MB`**, `data=2/96 MB` | **-282 MB (~-59%)** |
+| **Heap RAM (Ryujinx)** | `1,817 MB` | **`1,232 MB`** | **-585 MB (-32%)** |
+| **Texture split** | Tất cả unpack CPU (`3,120`) | `comp=521`, `raw=588` (gồm `295` ETC2 `<64px`) | `+1 MB` vs `192 MB` |
+| **MainMenu FPS / frame ms** | `59.4–59.7 FPS` (`5.0–5.5 ms`) | **`57.0 FPS` (`59.90 FPS` steady, `6.3 ms`)** | Ngang trần 60 FPS |
+| **Thiếu shader / Lỗi** | `0` `\|E\|` | `miss_sh=0`, `0` `[dkgles3/ERR]`, `0` `\|E\|` | Sạch 100% |
+| **Kiểm tra UI nút** | Đủ chiều rộng | **Đủ 100% chiều rộng, màu chuẩn** | Đã sửa ([ryujinx_deko3d_run3.png](file:///e:/!port/Megabonk/temp/ryujinx_deko3d_run3.png)) |
+
+- Đang giữ `megabonk_nx/config.txt` ở **`log=1`** để người dùng test thực tế trên Nintendo Switch (chưa commit/push/release).
+
+---
+
+## 19. Switch HW Test #11 (`deko3d`) & Sửa lỗi Double-Gamma Darkness (`GL_EXT_texture_sRGB_decode`)
+
+### 19.1. Kết quả thực tế Switch HW Test #11 (`temp/hw_test11_deko3d_logs/`, `1072×603`, `vsync=0`, `log=1`)
+- **`3,956` frames (`122.1s`), `0` crash, `miss_sh=0` kể cả trong `GeneratedMap` (`MapForest`)!**
+- **`MainMenu`** (`mild OC 1224/460/1331 MHz`): **`56.7–59.6 FPS`** (`5.47–7.55 ms`, `233–281` draws / `110k–117k` tris, `img=193/256 MB`, `heap=1241–1242 MB`).
+- **`GeneratedMap`** (`MapForest`, `1,158–1,420` draws / `265k–299k` tris, `fbo=18/1024`):
+  - `mild OC 1224/460/1331`: **`49.45 FPS`** (`19.65 ms`, `draw=2.15 ms`, `prep=1.85 ms`, `gpuWait=0.29 ms`).
+  - `stock 1020/307/1331`: **`25.89–38.84 FPS`** (`25.13–38.31 ms`, chủ yếu `30–34 FPS`; `gpuWait=18–22 ms` → **GPU-bound ở stock**).
+- **Bộ nhớ**: `img=240/256 MB` (peak `245 MB`), `data=3/96 MB`, `heap=1264 MB`, `gc=32..45/46 MB`, `comp=567 raw=645`.
+- **UI nút trên Switch thật**: Đầy đủ 100% chiều rộng (`PLAY`, `UNLOCKS!`, `QUESTS!`, `SHOP`, `SETTINGS`, `English`, `DISCORD`, `CREDITS`, `EXIT`, `CONFIRM`, `MAP SELECTION`).
+- **Vấn đề phát hiện**: Hình ảnh hơi tối (bầu trời xanh đen đậm, cỏ và nền panel gần đen) + log spam `Unity: Instancing: CB 'UnityInstancing_PerDraw0' has non-struct arrays. Ignoring.` 60×/giây trong `GeneratedMap`.
+
+### 19.2. Nguyên nhân gốc Double-Gamma & Bản vá (`2,014,049 B` / `1.92 MB`)
+- Unity render scene 3D + UI trong không gian tuyến tính vào offscreen RT `fbo=1` (`tex0=1`, `GL_SRGB8_ALPHA8 = 0x8C43`), sau đó blit thẳng qua shader copy (`fs=8921503549179fa4`: `FRAG_COLOR = texture(tex, texCoord);`) ra swapchain `fbo=0` (`RGBA8_Unorm`, tuyến tính).
+- `dkgles3` quảng bá `"GL_EXT_texture_sRGB_decode"` nhưng bỏ qua `GL_TEXTURE_SRGB_DECODE_EXT` (`0x8A48`), khiến `samp=1` bị GPU giải mã sRGB (`pow(c, 2.2)`) lần 2 khi blit vào swapchain tuyến tính.
+- **Sửa sạch**:
+  - `source/dkgles3/dk_internal.h`: thêm `srgb_decode`, `desc_skip_srgb` (`DkGlesTexture`), `srgb_decode` (`DkGlesSamplerObj`), khai báo `dkgles_strip_srgb_fmt` / `dkgles_is_srgb_fmt`.
+  - `source/dkgles3/dk_resources.c`: xử lý `0x8A48` (`GL_DECODE_EXT = 0x8A49`, `GL_SKIP_DECODE_EXT = 0x8A4A`) trong `glTexParameteri`/`glGetTexParameteriv`/`glSamplerParameteri`; chỉ đổi `sv.format` trên bản copy `DkImageView` khi tạo image descriptor (giữ nguyên `t->dk_view.format` là sRGB cho render target!); trả về `GL_LINEAR`/`GL_SRGB` cho `GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING` (`0x8210`).
+  - `source/dkgles3/dk_draw.c`: đồng bộ `t->desc_skip_srgb` theo sampler object đang bind trước khi flush barrier `DK_XFER_DESC`.
+  - `source/dkgles3/dk_egl.c`: trả `EGL_GL_COLORSPACE_LINEAR` (`0x308A`) cho `EGL_GL_COLORSPACE` (`0x309D`).
+  - `source/util.c`: thêm `"Instancing: CB 'UnityInstancing_PerDraw0' has non-struct arrays"` vào `debug_log_is_noisy()`.
+
+### 19.3. Xác minh Ryujinx `deko3d` Run #4 (`temp/ryujinx_deko3d_run4_logs/`)
+- Log xác nhận: `eglQuerySurface EGL_GL_COLORSPACE: ok=1 val=0x308a`, **`glSamplerParameteri SRGB_DECODE samp=1 val=0x8a4a`**.
+- So sánh độ sáng trung bình ([ryujinx_deko3d_run4.png](file:///e:/!port/Megabonk/temp/ryujinx_deko3d_run4.png) vs `run3.png`):
+  - **Sky**: `(0, 53, 91)` → **`(4, 126, 161)`**
+  - **Grass**: `(4, 9, 3)` → **`(35, 52, 28)`**
+  - **Overall**: `(15, 42, 54)` → **`(45, 97, 100)`**
+- **`59.97 FPS` (`16.67 ms`)**, `miss_sh=0`, `0` `[dkgles3/ERR]`, `0` `|E|`, `img=193/256 MB`, `heap=1232 MB`.
+
+---
+
+## 20. `v1.0.3` `deko3d` `PGO=gen` (Pass 1) & Sửa đường dẫn PGO Dual-Backend
+
+- **Lỗi đường dẫn PGO sau khi tách dual-backend**: `Makefile` cũ hardcode `-fprofile-prefix-path='E:\!port\Megabonk\temp\build'` và `-fprofile-dir=../pgo_data`, không khớp thư mục build mới `temp/build-$(BACKEND)`. Đã sửa thành:
+  - `PGO=gen`: `-fprofile-dir=pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -DMB_PGO_GEN=1` + `-Wl,--wrap,fopen`.
+  - `PGO=use`: `-fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)'` (tách biệt hẳn profile `deko3d` với profile Mesa cũ trong `temp/pgo_data/`).
+- **Nâng version lên `1.0.3`**: cập nhật `APP_VERSION := 1.0.3` trong `Makefile` và banner log `megabonk_nx v1.0.3 start` trong `source/main.c`.
+- **Build & xác minh**:
+  - `make BACKEND=deko3d PGO=gen all -j4` → `megabonk_nx.nro` (**`2,476,897 B` / `2.36 MB`**), NACP **`1.0.3`**; backup bản non-PGO tại `temp/megabonk_nx_deko3d_nopgo.nro` (`2,014,049 B`).
+  - Xác nhận ELF chứa `__gcov_dump`, `__gcov_init`, `__wrap_fopen` và `dk_draw.o` nhúng đúng đường dẫn phẳng `pgo_data\dk_draw.gcda`.
+  - **Ryujinx Run #5 (smoke test, log tại `temp/ryujinx_deko3d_pgo_gen_logs/`)**: dump `periodic-900f` tạo đủ **`40/40` file `.gcda` tên phẳng sạch** (gồm đủ 5 file `dk_core.gcda`, `dk_draw.gcda`, `dk_egl.gcda`, `dk_resources.gcda`, `dk_shaders.gcda` và `mb_etc2_fast.gcda`, `sd2_boot.gcda`, `main.gcda`, ...), **`58.8–59.6 FPS`**, `miss_sh=0`, `0` `[dkgles3/ERR]`, `0` `|E|`.
+  - Đã xóa `megabonk_nx/pgo_data/` sau smoke test để đảm bảo profile thu trên Switch thật (combat nặng) không bị trộn dữ liệu Ryujinx.
+
+---
+
+## 21. HW Test #12 (`deko3d` `PGO=gen` Combat Nặng), Sửa Crash `GC_unmap` `MAP_FIXED` & Final Release `v1.0.3` (`PGO=use`)
+
+### 21.1. Số liệu thực tế HW Test #12 (`temp/hw_test12_deko3d_pgo_logs/`, `1072×603`, `stock`, `vsync=0`, `PGO=gen`)
+- Thời lượng: **`15,473` frames (`505.3s` / 8.4 phút)** @ **`CPU=1020 MHz / GPU=307 MHz / EMC=1331 MHz`**.
+- Hiệu năng ngay cả khi đang mang overhead `PGO=gen`:
+  - `MainMenu`: **`53.6–59.0 FPS`** (`6.8–10.0 ms`).
+  - `GeneratedMap` combat: **`20.0–52.5 FPS`** (chủ yếu **`27–44 FPS`**; cảnh nặng nhất `frame 15320` có `2,315` draws / `527,569` tris @ `24.4 FPS`, `frame 15197` có `1,923` draws / `446,076` tris @ `29.7 FPS`, `swap=0.30–0.44 ms`).
+- `miss_sh=0`, `0` `[dkgles3/ERR]`, `0` `ERROR`/`WARN`/`FAIL`/`svcMapMemory FAIL`/`EXHAUSTED`.
+- Bộ nhớ ổn định tuyệt đối: `img=240/256 MB` (peak `245 MB`), `data=4/96 MB`, **`heap=1263–1270 MB` phẳng suốt 8.4 phút**, `gc=35..42/46 MB`.
+- Profile thu được (`temp/pgo_data-deko3d/`): **`40/40` file `.gcda` (`158,208 B`, `0` file 0-byte)**, gồm 17 lần dump `periodic-900f`.
+
+### 21.2. Nguyên nhân gốc lỗi tự thoát (`libil2cpp.so+0x1828dc0`) & Bản vá `MAP_FIXED`
+- `crash.log`: `[fatal] abort() called from 0x54ca24ddc0 (sdmc:/switch/megabonk_nx/libil2cpp.so+0x1828dc0)`.
+- Disassembly `libil2cpp.so+0x1828d2c..0x1828dc0` xác nhận đây là **Boehm GC `GC_unmap()`** (được gọi khi block heap trống sống sót qua 6 chu kỳ GC): hàm gọi `mmap(addr, len, PROT_NONE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS [0x32], -1, 0)` rồi so sánh `ret == addr`; nếu khác sẽ in `"mmap(PROT_NONE) failed"` (`0x9777ad`) và gọi `abort()`.
+- `mmap_fake()` trong `source/libc_shim.c` trước đây `(void)addr;` và bỏ qua `MAP_FIXED` (`0x10`) nên luôn cấp địa chỉ mới `!= addr` → crash.
+- **Bản vá (`source/libc_shim.c`)**:
+  - Thêm `#define BIONIC_MAP_FIXED 0x10` và `#define BIONIC_PROT_READ 0x1`.
+  - Thêm helper `mmap_fallback_contains()` và xử lý nhánh `BIONIC_MAP_FIXED` đầu `mmap_fake()`:
+    - Vùng `oc_contains(addr)` → gọi `mprotect_fake(addr, length, prot)` (zero-fill khi `prot != PROT_NONE`).
+    - Vùng `g_mmap_arena_base` → `arena_decommit_range` (+ `arena_commit_range` nếu không `PROT_NONE`) hoặc `memset(addr, 0, length)`.
+    - Vùng `mmap_fallback_contains(addr, length)` hoặc vùng RW hợp lệ qua `svcQueryMemory` → `memset(addr, 0, length)` tại chỗ và trả về đúng `addr` (đảm bảo `GC_remap()` dùng lại vùng zero-filled đúng chuẩn Linux ABI).
+    - Hỗ trợ luôn `MAP_FIXED` file-backed qua `pread_fake`.
+
+### 21.3. Final Release Build `v1.0.3` (`deko3d` `PGO=use`, `log=0`) & Ryujinx Run #6
+- Chuyển `megabonk_nx/config.txt` sang Release (`log=0`, `debug=0`, giữ nguyên `1072×603`, `vsync=0`, `oc_mode=stock`, `show_fps=1`).
+- Build sạch `make BACKEND=deko3d clean && make BACKEND=deko3d PGO=use all -j4`:
+  - `megabonk_nx.nro`: **`1,932,129 B` (`1.84 MB`)** (nhỏ hơn bản non-PGO `2,014,049 B` nhờ PGO tối ưu cold code).
+  - NACP: **`1.0.3`**.
+  - **`38/40` file khớp 100%** profile Switch thật (gồm cả 5 file `dk_*.c`), chỉ có `libc_shim.c` (do thêm `MAP_FIXED`) và `sd2_boot.c` (do `#ifdef MB_PGO_GEN`) có `-Wcoverage-mismatch` dự kiến.
+  - **`0` symbol `__gcov_init`/`__gcov_dump`/`__gcov_reset`/`__wrap_fopen`**.
+- **Ryujinx Run #6** (`temp/ryujinx_deko3d_v103_rel_emu.log`, 58.2s): `exitedEarly=False`, `megabonk_nx/logs/` trống **`0` file**, `pgo_data` không tồn tại, **`0` lỗi `|E|`**.

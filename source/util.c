@@ -30,7 +30,8 @@ int debug_log_is_noisy(const char *t) {
          strstr(t, "Can't add 'Mask' to MiniMapMask") != NULL ||
          strstr(t, "doesn't have a texture property '_MainTex'") != NULL ||
          strstr(t, "is already added to the game object") != NULL ||
-         strstr(t, "OpenBonk leaderboard queue could not be saved") != NULL;
+         strstr(t, "OpenBonk leaderboard queue could not be saved") != NULL ||
+         strstr(t, "Instancing: CB 'UnityInstancing_PerDraw0' has non-struct arrays") != NULL;
 }
 #endif
 

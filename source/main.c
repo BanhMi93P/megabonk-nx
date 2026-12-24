@@ -398,10 +398,12 @@ int main(int argc, char *argv[]) {
   }
 
   socketInitializeDefault();
-#if MISIDE_USE_VULKAN
-  debugPrintf("[boot] === megabonk_nx v1.0.2 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / Vulkan NVK) ===\n");
+#if defined(MB_BACKEND_DEKO3D)
+  debugPrintf("[boot] === megabonk_nx v1.0.3 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / OpenGLES3 deko3d dkgles3) ===\n");
+#elif MISIDE_USE_VULKAN
+  debugPrintf("[boot] === megabonk_nx v1.0.3 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / Vulkan NVK) ===\n");
 #else
-  debugPrintf("[boot] === megabonk_nx v1.0.2 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / OpenGLES3 switch-mesa) ===\n");
+  debugPrintf("[boot] === megabonk_nx v1.0.3 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / OpenGLES3 switch-mesa) ===\n");
 #endif
   debugPrintf("[boot] cfg: log=%d debug=%d fps=%d vsync=%d res=%dx%d oc=%d vk_diag=%d show_fps=%d low_perf=%d lua_mods=%d\n",
               sd2_config.log, sd2_config.debug, sd2_config.fps, sd2_config.vsync,
@@ -424,8 +426,12 @@ int main(int argc, char *argv[]) {
 
   check_syscalls();
   debugPrintf("[boot] syscalls ok (Full RAM Title Override confirmed)\n");
+#ifndef MB_BACKEND_DEKO3D
   setenv("MESA_NO_ERROR", "1", 1);
   debugPrintf("[gfx] MESA_NO_ERROR=1 enabled\n");
+#else
+  debugPrintf("[gfx] backend: deko3d (native Maxwell dkgles3)\n");
+#endif
   nx_clocks_init();
   mb_startup_show();
 
@@ -553,6 +559,9 @@ int main(int argc, char *argv[]) {
   nx_sd_flush();
   debugPrintf("[boot] exit rc=%d\n", rc);
   wod_aaudio_shutdown();
+#ifdef MB_BACKEND_DEKO3D
+  { extern void dkgles_shutdown(void); dkgles_shutdown(); }
+#endif
   nx_clocks_shutdown();
   SDL_Quit();
   socketExit();

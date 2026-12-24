@@ -31,7 +31,11 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <switch.h>
+#ifdef MB_BACKEND_DEKO3D
+#include "dkgles3/dk_gl_aliases.h"
+#else
 #include <EGL/egl.h>     /* eglGetProcAddress: resolve the full GLES API for dlsym */
+#endif
 
 #include "config.h"
 #include "sd2_root.h"
@@ -1207,11 +1211,13 @@ extern size_t g_mmap_arena_size;
 extern int    g_overcommit;        // 1 = alias-region on-demand commit
 extern u64    g_alias_base, g_alias_size;
 
+#define BIONIC_MAP_FIXED     0x10
 #define BIONIC_MAP_ANONYMOUS 0x20
 #define MMAP_PAGE       0x1000u
 #define MMAP_BIG_ALIGN  MMAP_ARENA_ALIGN
 #define MMAP_BIG_THRESH ((size_t)64 * 1024 * 1024)
-#define BIONIC_PROT_NONE 0x0
+#define BIONIC_PROT_NONE  0x0
+#define BIONIC_PROT_READ  0x1
 #define BIONIC_PROT_WRITE 0x2
 #define BIONIC_MADV_DONTNEED 4
 
@@ -2111,6 +2117,33 @@ static int mmap_fallback_free(void *addr, size_t length) {
   return 0;
 }
 
+static int mmap_fallback_contains(void *addr, size_t length) {
+  if (!addr || !length) return 0;
+  uintptr_t u_lo = (uintptr_t)addr;
+  uintptr_t u_hi = u_lo + length;
+  if (u_hi < u_lo) return 0;
+  mutexLock(&g_fb_lock);
+  if (g_fb256_base && g_fb256_slots > 0) {
+    const size_t block256 = (size_t)256 * 1024 * 1024;
+    uintptr_t sb = (uintptr_t)g_fb256_base;
+    uintptr_t se = sb + (size_t)g_fb256_slots * block256;
+    if (u_lo >= sb && u_hi <= se) {
+      mutexUnlock(&g_fb_lock);
+      return 1;
+    }
+  }
+  for (int i = 0; i < g_fb_n; i++) {
+    uintptr_t orig_lo = (uintptr_t)g_fb[i].ptr;
+    uintptr_t orig_hi = orig_lo + g_fb[i].len;
+    if (u_lo >= orig_lo && u_hi <= orig_hi) {
+      mutexUnlock(&g_fb_lock);
+      return 1;
+    }
+  }
+  mutexUnlock(&g_fb_lock);
+  return 0;
+}
+
 // ---- read-only file-map dedup cache ---------------------------------------
 // il2cpp builds a stack trace for every thrown managed exception (even caught
 // ones -- GPG login retries, etc.), and the symbolizer mmaps libil2cpp.so
@@ -2139,7 +2172,64 @@ static void mapcache_put(uint64_t ino, long off, size_t len, void *ptr) {
 }
 
 void *mmap_fake(void *addr, size_t length, int prot, int flags, int fd, long offset) {
-  (void)addr;
+  if ((flags & BIONIC_MAP_FIXED) && addr != NULL) {
+    if (length == 0) return addr;
+    if ((uintptr_t)addr + length < (uintptr_t)addr) {
+      errno = EINVAL;
+      return (void *)-1;
+    }
+    if (flags & BIONIC_MAP_ANONYMOUS) {
+      static int fixed_logs = 0;
+      if (fixed_logs < 10) {
+        fixed_logs++;
+        debugPrintf("[mmap] MAP_FIXED anon %p len=%zuKB prot=0x%x\n",
+                    addr, length >> 10, prot);
+      }
+      if (oc_contains(addr)) {
+        if (mprotect_fake(addr, length, prot) != 0) return (void *)-1;
+        if (prot != BIONIC_PROT_NONE) memset(addr, 0, length);
+        return addr;
+      }
+      if (g_mmap_arena_base &&
+          (uint8_t *)addr >= (uint8_t *)g_mmap_arena_base &&
+          (uint8_t *)addr + length <= (uint8_t *)g_mmap_arena_base + g_mmap_arena_size) {
+        if (g_overcommit) {
+          arena_decommit_range(addr, length);
+          if (prot != BIONIC_PROT_NONE) arena_commit_range(addr, length);
+        } else {
+          memset(addr, 0, length);
+        }
+        return addr;
+      }
+      if (mmap_fallback_contains(addr, length)) {
+        memset(addr, 0, length);
+        return addr;
+      }
+      MemoryInfo mi;
+      u32 pageinfo = 0;
+      if (R_SUCCEEDED(svcQueryMemory(&mi, &pageinfo, (u64)(uintptr_t)addr)) &&
+          (uintptr_t)addr >= (uintptr_t)mi.addr &&
+          (uintptr_t)addr + length <= (uintptr_t)(mi.addr + mi.size) &&
+          (mi.perm & Perm_Rw) == Perm_Rw) {
+        memset(addr, 0, length);
+        return addr;
+      }
+      debugPrintf("[mmap] MAP_FIXED anon %p len=0x%zx prot=0x%x not in known RW region -> ENOMEM\n",
+                  addr, length, prot);
+      errno = ENOMEM;
+      return (void *)-1;
+    }
+    if (fd >= 0) {
+      if (oc_contains(addr)) {
+        if (mprotect_fake(addr, length, prot ? prot : BIONIC_PROT_READ) != 0)
+          return (void *)-1;
+      }
+      long got = pread_fake(fd, addr, length, offset);
+      if (got < 0) got = 0;
+      if ((size_t)got < length) memset((char *)addr + got, 0, length - (size_t)got);
+      return addr;
+    }
+  }
   if (length == 0) length = 1;
 
   // Big anonymous PROT_NONE reservations -> stack-region OC arena: cheap address

@@ -21,7 +21,11 @@
 #include <signal.h>
 #include <setjmp.h>
 #include <malloc.h>
+#ifdef MB_BACKEND_DEKO3D
+#include "dkgles3/dk_gl_aliases.h"
+#else
 #include <EGL/egl.h>
+#endif
 #include <zlib.h>
 #include <switch.h>
 #include <unistd.h>      /* dup */

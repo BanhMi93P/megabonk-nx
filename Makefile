@@ -1,6 +1,6 @@
 #---------------------------------------------------------------------------------
 # megabonk_nx -- Nintendo Switch homebrew loader (wrapper port) for Megabonk
-# OpenBonk 0.1.45 / Unity 2023.2.22f1 / IL2CPP / OpenGLES3 (switch-mesa)
+# OpenBonk 0.1.45 / Unity 2023.2.22f1 / IL2CPP / deko3d (dkgles3) or switch-mesa
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 ifeq ($(strip $(DEVKITPRO)),)
@@ -11,12 +11,30 @@ include $(DEVKITPRO)/libnx/switch_rules
 TARGET      := megabonk_nx
 APP_TITLE   := Megabonk
 APP_AUTHOR  := Bánh Mì
-APP_VERSION := 1.0.2
+APP_VERSION := 1.0.3
 APP_ICON    := ../../resources/icon_256.jpg
 export APP_TITLE APP_AUTHOR APP_VERSION APP_ICON
-BUILD    := temp/build
-SOURCES  := source
-INCLUDES := source
+
+# Rendering backend:
+#   make BACKEND=deko3d (default) -> native deko3d dkgles3 (no Mesa/Nouveau)
+#   make BACKEND=mesa             -> legacy switch-mesa GLES3 rollback
+BACKEND ?= deko3d
+ifneq ($(BACKEND),deko3d)
+  ifneq ($(BACKEND),mesa)
+    $(error Invalid BACKEND=$(BACKEND); expected deko3d or mesa)
+  endif
+endif
+
+ifeq ($(BACKEND),deko3d)
+  BUILD    := temp/build-deko3d
+  SOURCES  := source source/dkgles3
+  INCLUDES := source source/dkgles3
+  DEFINES  += -DMB_BACKEND_DEKO3D=1
+else
+  BUILD    := temp/build-mesa
+  SOURCES  := source
+  INCLUDES := source
+endif
 
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
@@ -29,20 +47,27 @@ ASFLAGS  := -g $(ARCH)
 
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map) \
             -Wl,--wrap,malloc -Wl,--wrap,calloc -Wl,--wrap,realloc \
-            -Wl,--wrap,memalign -Wl,--wrap,free \
-            -Wl,--wrap,_mesa_unpack_etc2_format
-
-ifeq ($(PGO),gen)
-CFLAGS   += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build' -DMB_PGO_GEN=1
-CXXFLAGS += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build' -DMB_PGO_GEN=1
-LDFLAGS  += -fprofile-generate -Wl,--wrap,fopen
-else ifeq ($(PGO),use)
-CFLAGS   += -fprofile-use -fprofile-dir=../pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
-CXXFLAGS += -fprofile-use -fprofile-dir=../pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
+            -Wl,--wrap,memalign -Wl,--wrap,free
+ifeq ($(BACKEND),mesa)
+  LDFLAGS += -Wl,--wrap,_mesa_unpack_etc2_format
 endif
 
+ifeq ($(PGO),gen)
+CFLAGS   += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -DMB_PGO_GEN=1
+CXXFLAGS += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -DMB_PGO_GEN=1
+LDFLAGS  += -fprofile-generate -Wl,--wrap,fopen
+else ifeq ($(PGO),use)
+CFLAGS   += -fprofile-use -fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
+CXXFLAGS += -fprofile-use -fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
+endif
+
+ifeq ($(BACKEND),deko3d)
+LIBS := -lSDL2 -ldeko3d \
+        -lpng -lbz2 -lzstd -lz -lnx -lm -lstdc++
+else
 LIBS := -lSDL2 -lEGL -lGLESv2 -lglapi -ldrm_nouveau \
         -lpng -lbz2 -lzstd -lz -lnx -lm -lstdc++
+endif
 
 LIBDIRS := $(PORTLIBS) $(LIBNX)
 

@@ -35,8 +35,12 @@ extern int z_strncasecmp(const char *, const char *, unsigned long);  /* NULL-sa
 #include <sys/stat.h>
 #include "mb_overlay.h"
 #include <dirent.h>
+#ifdef MB_BACKEND_DEKO3D
+#include "dkgles3/dk_gl_aliases.h"
+#else
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#endif
 #include "nx_pointer.h"
 #include "wod_aaudio.h"
 #include <switch.h>
@@ -716,14 +720,18 @@ static EGLSurface egl_CreateWindowSurface_log(EGLDisplay d, EGLConfig cfg, void 
     debugPrintf("[gfx] eglQuerySurface EGL_GL_COLORSPACE: ok=%d val=0x%x (linear=0x308a srgb=0x3089)\n",
                 (int)ok, (unsigned)cs);
   }
+#ifndef MB_BACKEND_DEKO3D
   { extern void nx_window_report(const char *); (void)0; }
   nx_window_reassert();   /* mesa may reset the nwindow crop/transform when it builds its swapchain */
   { extern void nx_window_report(const char *);
     nx_window_report("after eglCreateWindowSurface"); }
+#endif
   return sfc;
 }
 
+#ifndef MB_BACKEND_DEKO3D
 extern EGLBoolean eglSwapInterval(EGLDisplay, EGLint);
+#endif
 EGLBoolean egl_SwapInterval_log(EGLDisplay d, EGLint interval) {
   EGLint applied = sd2_config.vsync ? interval : 0;
   static int last_req = -999, last_app = -999;
@@ -734,7 +742,9 @@ EGLBoolean egl_SwapInterval_log(EGLDisplay d, EGLint interval) {
   }
   return eglSwapInterval(d, applied);
 }
+#ifndef MB_BACKEND_DEKO3D
 extern EGLBoolean eglDestroySurface(EGLDisplay, EGLSurface);
+#endif
 static EGLBoolean egl_DestroySurface_keep(EGLDisplay d, EGLSurface s) {
   if (s && s == g_win_surface) return EGL_TRUE;   /* keep the one swapchain alive */
   return eglDestroySurface(d, s);
@@ -742,9 +752,11 @@ static EGLBoolean egl_DestroySurface_keep(EGLDisplay d, EGLSurface s) {
 
 
 static EGLBoolean egl_SwapBuffers_log(EGLDisplay d, EGLSurface s) {
+#ifndef MB_BACKEND_DEKO3D
   /* Re-assert the nwindow transform for the first few frames while mesa settles its swapchain. */
   static unsigned frame = 0;
   if (frame < 5) { frame++; nx_window_reassert(); }
+#endif
 #if CP_ENABLE_POINTER_INPUT
   if (!sd2_config.game_cursor)
     nxp_draw(); /* on-screen cursor overlay; saves/restores all GL state */
@@ -767,7 +779,9 @@ static EGLBoolean egl_SwapBuffers_log(EGLDisplay d, EGLSurface s) {
     if (verbose) {
       EGLint e = eglGetError();
       debugPrintf("[gfx] swap %lu %s (egl=0x%04x)\n", n, r ? "ok" : "FAILED", e);
+#ifndef MB_BACKEND_DEKO3D
       if (n >= 20 && n <= 32) nx_window_report("post-swap");
+#endif
     }
     return r;
   }

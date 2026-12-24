@@ -4,7 +4,11 @@
  * touchscreen, USB mouse, stick cursor, and the GL overlay that draws it.
  */
 #include <switch.h>
+#ifdef MB_BACKEND_DEKO3D
+#include "dkgles3/dk_gl_aliases.h"
+#else
 #include <GLES2/gl2.h>
+#endif
 #include <stdio.h>
 #include <stdarg.h>   /* va_list / va_start / va_end in logf_() */
 #include <stdlib.h>
@@ -219,6 +223,9 @@ static void png_read_mem(png_structp png, png_bytep out, png_size_t n) {
 }
 
 /* Decode to RGBA8 and upload. Returns 1 on success. Render thread only. */
+#ifdef MB_BACKEND_DEKO3D
+static int cursor_upload_png(void) { return 0; }
+#else
 static int cursor_upload_png(void) {
   if (!s_png_bytes) return 0;
 
@@ -301,6 +308,7 @@ static int cursor_upload_png(void) {
   logf_("nxp: custom cursor %dx%d ready (tex=%u)\n", s_cursor_w, s_cursor_h, s_cursor_tex);
   return 1;
 }
+#endif /* !MB_BACKEND_DEKO3D */
 
 /* ------------------------------------------------------------------- init */
 
@@ -703,7 +711,9 @@ int   nxp_mouse_connected(void)         { return s_mouse_connected; }
 
 
 /* ======================= GL overlay ====================================== */
-
+#ifdef MB_BACKEND_DEKO3D
+void nxp_draw(void) { (void)cursor_upload_png; }
+#else
 static GLuint s_prog = 0;
 static GLint  s_u_screen, s_u_origin, s_u_scale, s_u_colour, s_u_tex, s_u_use_tex;
 static int    s_gl_failed = 0;
@@ -914,3 +924,4 @@ void nxp_draw(void) {
   if (was_cull)    glEnable(GL_CULL_FACE);
   if (was_scissor) glEnable(GL_SCISSOR_TEST);
 }
+#endif /* !MB_BACKEND_DEKO3D */

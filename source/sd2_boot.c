@@ -379,6 +379,10 @@ int cp_boot_and_run(void) {
       debugPrintf("[perf] frame=%llu fps=%.1f render_avg=%.1fms cpu=%.1fms swap=%.1fms render_max=%.1fms heap=%uMB gpua=%u/%uMB gc=%u/%uMB clk=%u/%u/%u | t=%.2f dt=%.5f udt=%.5f ts=%.2f fc=%d\n",
                   (unsigned long long)frame_no, fps_avg, ms_avg, cpu_avg, swap_avg, win_ms_max,
                   heap_mb, glive, gpeak, gc_used_mb, gc_heap_mb, clk_cpu, clk_gpu, clk_emc, ut, udt, uudt, uts, (int)ufc);
+#ifdef MB_BACKEND_DEKO3D
+      { extern void dkgles_perf_log_and_reset(double fps, double render_ms);
+        dkgles_perf_log_and_reset(fps_avg, ms_avg); }
+#endif
       mb_etc2_log_stats();
       char pline[288];
       snprintf(pline, sizeof pline, "%.1f,%llu,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%dx%d,%u,%u,%u\n",

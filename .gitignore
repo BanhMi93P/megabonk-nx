@@ -11,6 +11,8 @@ assets/
 megabonk_nx/
 lib/
 files/
+runtime_shaders/
+*.dkpack
 
 # Build outputs, PGO profiles, caches, backups & logs
 temp/

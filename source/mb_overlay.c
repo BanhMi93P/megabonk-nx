@@ -8,7 +8,11 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#ifdef MB_BACKEND_DEKO3D
+#include "dkgles3/dk_api.h"
+#else
 #include <GLES3/gl3.h>
+#endif
 #include <switch.h>
 
 #include "sd2_config.h"
@@ -17,12 +21,16 @@ typedef struct {
   int x, y, w, h;
 } Rect;
 
+#ifndef MB_BACKEND_DEKO3D
 typedef struct {
   float x, y, r, g, b;
 } OverlayVert;
 
 #define MAX_OVERLAY_RECTS 128
 #define MAX_OVERLAY_VERTS (MAX_OVERLAY_RECTS * 2 * 6)
+#else
+#define MAX_OVERLAY_RECTS 128
+#endif
 
 static uint64_t g_last_tick = 0;
 static uint32_t g_frames_win = 0;
@@ -30,16 +38,18 @@ static int      g_fps_val = 0;
 
 static Rect        g_rects[MAX_OVERLAY_RECTS];
 static int         g_rect_count = 0;
-static OverlayVert g_verts[MAX_OVERLAY_VERTS];
-static int         g_vert_count = 0;
 static int         g_cache_fps = -1;
 static int         g_cache_w = -1;
 static int         g_cache_h = -1;
 
+#ifndef MB_BACKEND_DEKO3D
+static OverlayVert g_verts[MAX_OVERLAY_VERTS];
+static int         g_vert_count = 0;
 static GLuint g_prog = 0;
 static GLuint g_vao = 0;
 static GLuint g_vbo = 0;
 static int    g_gl_failed = 0;
+#endif
 
 static const uint8_t *glyph_5x7(char c) {
   static const uint8_t kDigits[10][7] = {
@@ -75,6 +85,7 @@ static void cache_push_rect(int fb_w, int fb_h, int x, int y, int w, int h) {
   g_rects[g_rect_count++] = (Rect){ x, y, w, h };
 }
 
+#ifndef MB_BACKEND_DEKO3D
 static GLuint compile_shader(GLenum type, const char *src) {
   GLuint s = glCreateShader(type);
   if (!s) return 0;
@@ -255,6 +266,38 @@ static void draw_scissor_fallback(int fb_w, int fb_h) {
   if (!prev_scissor_en) glDisable(GL_SCISSOR_TEST);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
 }
+#endif /* !MB_BACKEND_DEKO3D */
+
+#ifdef MB_BACKEND_DEKO3D
+static void rebuild_dk_overlay_cache(int fb_w, int fb_h, int fps) {
+  g_rect_count = 0;
+  g_cache_fps = fps;
+  g_cache_w = fb_w;
+  g_cache_h = fb_h;
+
+  char buf[16];
+  snprintf(buf, sizeof buf, "%d FPS", fps);
+  const int scale = 2;
+  int cx = 16;
+  for (const char *s = buf; *s; s++) {
+    const uint8_t *rows = glyph_5x7(*s);
+    for (int ry = 0; ry < 7; ry++) {
+      uint8_t bits = rows[ry];
+      if (!bits) continue;
+      int rx = 0;
+      while (rx < 5) {
+        while (rx < 5 && !(bits & (1u << (4 - rx)))) rx++;
+        if (rx >= 5) break;
+        int start = rx;
+        while (rx < 5 && (bits & (1u << (4 - rx)))) rx++;
+        cache_push_rect(fb_w, fb_h, cx + start * scale, 16 + ry * scale,
+                        (rx - start) * scale, scale);
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+#endif
 
 void mb_overlay_draw(int fb_w, int fb_h) {
   uint64_t now = armGetSystemTick();
@@ -274,6 +317,20 @@ void mb_overlay_draw(int fb_w, int fb_h) {
   if (!sd2_config.show_fps || fb_w <= 0 || fb_h <= 0)
     return;
 
+#ifdef MB_BACKEND_DEKO3D
+  if (g_fps_val != g_cache_fps || fb_w != g_cache_w || fb_h != g_cache_h)
+    rebuild_dk_overlay_cache(fb_w, fb_h, g_fps_val);
+  if (g_rect_count <= 0)
+    return;
+  dkgles_draw_overlay_begin(fb_w, fb_h);
+  for (int i = 0; i < g_rect_count; i++)
+    dkgles_draw_overlay_rect(fb_w, fb_h, g_rects[i].x + 1, g_rects[i].y + 1,
+                             g_rects[i].w, g_rects[i].h, 0.0f, 0.0f, 0.0f);
+  for (int i = 0; i < g_rect_count; i++)
+    dkgles_draw_overlay_rect(fb_w, fb_h, g_rects[i].x, g_rects[i].y,
+                             g_rects[i].w, g_rects[i].h, 0.25f, 1.0f, 0.25f);
+  dkgles_draw_overlay_end();
+#else
   int gl_ok = overlay_gl_init();
   int need_rebuild = (g_fps_val != g_cache_fps || fb_w != g_cache_w || fb_h != g_cache_h);
   if (need_rebuild)
@@ -322,4 +379,5 @@ void mb_overlay_draw(int fb_w, int fb_h) {
   if (prev_blend) glEnable(GL_BLEND);
   if (prev_sciss) glEnable(GL_SCISSOR_TEST);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+#endif
 }

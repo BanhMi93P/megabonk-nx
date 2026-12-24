@@ -15,13 +15,9 @@
  *      workers on cores 1 and 2) using libnx Semaphores (zero spin).
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <switch.h>
-
-#include "util.h"
 
 #define MESA_ETC2_RGB8                  0x12au
 #define MESA_ETC2_SRGB8                 0x12bu
@@ -112,11 +108,11 @@ static void decode_eac_alpha_block(const uint8_t *src, uint8_t alpha[16]) {
       ((uint64_t)src[6] <<  8) |
       ((uint64_t)src[7]);
 
-  /* ES 3.0 §C.1.4: pixel index p = x*4 + y, bit offset = 45 - 3*p */
+  /* ES 3.0 §C.1.4: pixel index p = x*4 + y, bit offset = 45 - 3*p.
+   * For 8-bit EAC alpha, mult == 0 yields exact constant alpha = base. */
   if (mult == 0) {
     for (int p = 0; p < 16; p++) {
-      int idx = (int)((bits >> (45 - 3 * p)) & 7u);
-      alpha[p] = clamp_u8(base + m[idx]);
+      alpha[p] = (uint8_t)base;
     }
   } else {
     for (int p = 0; p < 16; p++) {
@@ -328,6 +324,41 @@ static void fast_decode_strip(uint8_t *dst_row,
     src_row += src_stride;
   }
 }
+
+/* Public standalone ETC2/EAC -> RGBA8 decoder (shared by deko3d small-ETC2 workaround). */
+int mb_etc2_decode_gl(unsigned gl_fmt, unsigned width, unsigned height,
+                      const uint8_t *src, size_t src_size, uint8_t *dst_rgba) {
+  if (!src || !dst_rgba || width == 0 || height == 0) return 0;
+  bool has_alpha = false;
+  switch (gl_fmt) {
+    case 0x8D64u: /* GL_ETC1_RGB8_OES */
+    case 0x9274u: /* GL_COMPRESSED_RGB8_ETC2 */
+    case 0x9275u: /* GL_COMPRESSED_SRGB8_ETC2 */
+      has_alpha = false; break;
+    case 0x9278u: /* GL_COMPRESSED_RGBA8_ETC2_EAC */
+    case 0x9279u: /* GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC */
+      has_alpha = true; break;
+    default:
+      return 0;
+  }
+  unsigned bx = (width + 3u) / 4u;
+  unsigned by = (height + 3u) / 4u;
+  unsigned bpb = has_alpha ? 16u : 8u;
+  size_t need = (size_t)bx * (size_t)by * (size_t)bpb;
+  if (src_size < need) return 0;
+  fast_decode_strip(dst_rgba, width * 4u, src, bx * bpb, width, height, has_alpha, false);
+  return 1;
+}
+
+#ifdef MB_BACKEND_DEKO3D
+void mb_etc2_log_stats(void) {}
+#else
+
+#include <stdlib.h>
+#include <time.h>
+#include <switch.h>
+
+#include "util.h"
 
 /* -------------------------------------------------------------------------- */
 /* Format dispatch + bit-exact self-check                                     */
@@ -593,3 +624,5 @@ void __wrap__mesa_unpack_etc2_format(uint8_t *dst_row,
   g_total_ns += dt;
   g_in_etc2 = 0;
 }
+
+#endif /* !MB_BACKEND_DEKO3D */

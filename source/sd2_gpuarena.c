@@ -47,6 +47,36 @@ extern void *__real_calloc(size_t n, size_t size);
 extern void *__real_realloc(void *p, size_t size);
 extern void  __real_free(void *p);
 
+#ifdef MB_BACKEND_DEKO3D
+
+static unsigned g_dk_gpua_peak_mb = 0;
+
+void cp_gpua_enable(void) {
+  debugPrintf("[gpua] bypassed on native deko3d backend (RAM reserved for deko3d pools)\n");
+}
+
+unsigned cp_gpua_live_mb(void) {
+  extern uint32_t dkgles_img_used_bytes(void);
+  unsigned live = (unsigned)(dkgles_img_used_bytes() >> 20);
+  if (live > g_dk_gpua_peak_mb) g_dk_gpua_peak_mb = live;
+  return live;
+}
+
+unsigned cp_gpua_peak_mb(void) {
+  extern uint32_t dkgles_img_used_bytes(void);
+  unsigned live = (unsigned)(dkgles_img_used_bytes() >> 20);
+  if (live > g_dk_gpua_peak_mb) g_dk_gpua_peak_mb = live;
+  return g_dk_gpua_peak_mb;
+}
+
+void *__wrap_malloc(size_t size)                  { return __real_malloc(size); }
+void *__wrap_calloc(size_t n, size_t sz)          { return __real_calloc(n, sz); }
+void *__wrap_realloc(void *p, size_t size)        { return __real_realloc(p, size); }
+void *__wrap_memalign(size_t align, size_t size)  { return __real_memalign(align ? align : 8, size); }
+void  __wrap_free(void *p)                        { if (p) __real_free(p); }
+
+#else /* !MB_BACKEND_DEKO3D */
+
 #define GPUA_PAGE  0x1000u
 /* Starting request. Shrinks in 64 MB steps until it fits, so a smaller console
  * or a heavier payload degrades instead of failing. CloverPit renders 720p, so
@@ -323,3 +353,5 @@ void *__wrap_realloc(void *p, size_t size) {
 
 void *__wrap_malloc(size_t size)          { return __real_malloc(size); }
 void *__wrap_calloc(size_t n, size_t sz)  { return __real_calloc(n, sz); }
+
+#endif /* !MB_BACKEND_DEKO3D */

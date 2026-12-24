@@ -6,12 +6,18 @@
 
 # Megabonk — Nintendo Switch Port (`megabonk_nx`)
 
-> Compatibility loader / wrapper for running **Megabonk** (from the unofficial **OpenBonk `0.1.45-beta` Android `arm64-v8a`** Unity `2023.2.22f1` / IL2CPP v29 / OpenGL ES 3 build via `switch-mesa`) on **Nintendo Switch** (Atmosphère CFW).
+> Compatibility loader / wrapper for running **Megabonk** (from the unofficial **OpenBonk `0.1.45-beta` Android `arm64-v8a`** Unity `2023.2.22f1` / IL2CPP v29 build) natively on **Nintendo Switch** (Atmosphère CFW) via **`deko3d` (`dkgles3` + DKPK v3 offline shader pack)**.
 >
 > - **Author / Maintainer:** [Bánh Mì (BanhMi93P)](https://github.com/BanhMi93P)
-> - **Release Version:** `1.0.2`
-> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.2.zip` / `megabonk_nx.nro`)](https://github.com/BanhMi93P/megabonk-nx/releases)
-> - **Current Status:** `v1.0.2` — **Re-enables IL2CPP Boehm GC** (fixes the long-session managed-heap OOM crash at `libil2cpp.so+0x17f6284`, `far=0x0`) + **auto-generates pure `ZIP_STORED` `base.apk` & upgrades `assets/bin/Data/boot.config` directly on the Switch on first launch (no Python or PowerShell required!)**. Boots cleanly into `MainMenu` and `GeneratedMap` (`MapForest`) with **100% default in-game graphics**, **`1072×603`** default render resolution (`vsync=0`), **multi-threaded GLES3** (`UnityGfxDeviceWorker` pinned to dedicated **Core 1**), **3-core fast ETC2/EAC decoder** (`719 ms` for `175.76 MPix` on Switch hardware, bit-exact verified), **64-bit L1D GPU arena** (`480 MB`), **`23/23` `64 MB` allocator region patch**, **Switch-trained `-O3` + 2-Pass GCC 16.1.0 PGO** (`10,585` frames of real Switch heavy-3D combat), **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash). Tested **7 minutes / `10,585` frames, `0` crashes** (`46–54 FPS` `MainMenu`, `37–54 FPS` early/mid gameplay, `23–34 FPS` steady combat at stock `1020/307/1331 MHz` even during PGO instrumentation).
+> - **Release Version:** `1.0.3`
+> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.3.zip` / `megabonk_nx.nro` + `shaders.dkpack`)](https://github.com/BanhMi93P/megabonk-nx/releases)
+> - **Current Status:** `v1.0.3` — **Major upgrade to native `deko3d` (`dkgles3` + DKPK v3)** (`1.84 MB` NRO vs `6.98 MB`, **`-585 MB` RAM / `-282 MB` VRAM** vs `v1.0.2`, **`4,798` precompiled Tegra X1 Maxwell shaders**, `miss_sh=0`, zero runtime shader stutter!). Includes:
+>   - **Boehm GC `GC_unmap()` `MAP_FIXED` crash fix** (`libil2cpp.so+0x1828dc0` mid-game `abort()`).
+>   - **Accurate sRGB brightness fix** (`GL_EXT_texture_sRGB_decode` / `GL_SKIP_DECODE_EXT`, `GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING`, `EGL_GL_COLORSPACE_LINEAR`).
+>   - **Small-ETC2 UI button fix** (automatic software ETC2/EAC decode for `<64px` textures via `mb_etc2_decode_gl`).
+>   - **Switch combat-trained `-O3` + 2-Pass GCC 16.1.0 PGO** across **40/40** modules (including all 5 `dkgles3` files) from **`15,473` frames (8.4 minutes)** of real Switch heavy-3D combat.
+>   - **Real Switch Benchmarks** (`1072×603`, `vsync=0`, 100% default graphics): `MainMenu` **`57–59.6 FPS`**, `GeneratedMap` **`49.45 FPS @ mild OC (1224/460 MHz)`** and **`27–44 FPS @ stock (1020/307 MHz)`** (`heap` flat `1,264–1,270 MB`, `img=240/256 MB`, `miss_sh=0`).
+>   - Retains **on-Switch auto `base.apk` builder + `boot.config` upgrade**, **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash).
 
 ---
 
@@ -68,13 +74,14 @@ This script automatically:
 
 ## 2. Nintendo Switch SD Card Directory Structure
 
-Download `megabonk_nx-v1.0.2.zip` (extract directly to `sdmc:/`) or `megabonk_nx.nro` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the extracted game files so your SD card looks like this:
+Download `megabonk_nx-v1.0.3.zip` (extract directly to `sdmc:/`) or both `megabonk_nx.nro` + `shaders.dkpack` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the extracted game files so your SD card looks like this:
 
 ```text
 sdmc:/
 └── switch/
     └── megabonk_nx/
         ├── megabonk_nx.nro       <-- Switch homebrew executable (from Release)
+        ├── shaders.dkpack        <-- Precompiled deko3d shader pack (from Release, REQUIRED!)
         ├── config.txt            <-- Release settings (auto-created if missing)
         ├── base.apk              <-- Auto-generated on Switch on first launch (no PC tool needed)
         ├── libunity.so           <-- From OpenBonk 0.1.45.apk (lib/arm64-v8a/)
@@ -133,8 +140,8 @@ The wrapper implements OpenBonk's native **`OpenBonkGameActivity`** JNI bridge (
 ## 4. Building from Source (Developers)
 
 ### Requirements (Windows)
-- **devkitPro / devkitA64** (`C:\devkitPro`) with `libnx`, `switch-mesa`, `switch-zlib`, `switch-sdl2`, and `elf2nro`.
-- **Python 3** (for `tools/gen_assets.py` and `tools/stage_sd.ps1`, plus Pillow `PIL` for icon conversion).
+- **devkitPro / devkitA64** (`C:\devkitPro`) with `libnx`, `deko3d` (`libdeko3d`), `switch-mesa` (optional legacy rollback), `switch-zlib`, `switch-sdl2`, and `elf2nro`.
+- **Python 3** (for `tools/gen_assets.py`, `tools/build_mb_dksh_pack.py`, and `tools/stage_sd.ps1`, plus Pillow `PIL` for icon conversion).
 - **Windows PowerShell 5.1+**.
 - Place `icon.jpg` in the repository root before building.
 
@@ -144,15 +151,21 @@ The wrapper implements OpenBonk's native **`OpenBonkGameActivity`** JNI bridge (
 ```powershell
 $env:TMP  = "$PWD\temp"
 $env:TEMP = "$PWD\temp"
+# Default native deko3d backend
+make BACKEND=deko3d -j4
+# Legacy switch-mesa rollback
+make BACKEND=mesa -j4
+# Helper script
 .\tools\build.ps1
 ```
 
 Optional 2-Pass GCC PGO build:
 ```powershell
-# Pass 1: build instrumented NRO (exports 34 .gcda files on Switch via 900f auto-dump, L+R+Plus, or HOME)
-make PGO=gen -j4
-# Pass 2: copy pgo_data/*.gcda -> temp/pgo_data/ and build final optimized NRO
-make PGO=use -j4
+# Pass 1: build instrumented NRO (exports 40 .gcda files on Switch via 900f auto-dump, L+R+Plus, or HOME)
+make BACKEND=deko3d PGO=gen -j4
+# Pass 2: copy pgo_data/*.gcda -> temp/pgo_data-deko3d/ and build final optimized NRO
+make BACKEND=deko3d clean
+make BACKEND=deko3d PGO=use -j4
 ```
 
 ---
@@ -164,12 +177,14 @@ make PGO=use -j4
   - `logs/megabonk_nx.log` (rotated to `.prev` each launch)
   - `logs/perf.log` (5-second CSV telemetry including `cpu_ms_avg`, `swap_ms_avg`, `gpua`, and live `clk_cpu/clk_gpu/clk_emc` MHz)
   - `logs/stall.log` (independent watchdog dump if a frame stalls `>= 8s`)
-- **SaltyNX / NX-FPS not showing FPS?** SaltyNX only hooks retail NVN games and cannot inject into static `switch-mesa` `.nro` homebrew. Use the built-in FPS counter (`show_fps=1`, toggle with **`L + R + Minus`**).
+- **SaltyNX / NX-FPS not showing FPS?** SaltyNX only hooks retail NVN games and cannot inject into static `deko3d` / `switch-mesa` `.nro` homebrew. Use the built-in FPS counter (`show_fps=1`, toggle with **`L + R + Minus`**).
+- **Upgrading from `v1.0`–`v1.0.2`?** Make sure you also copy **`shaders.dkpack`** next to `megabonk_nx.nro` in `sdmc:/switch/megabonk_nx/` (included in `megabonk_nx-v1.0.3.zip`).
 - **Save Data:** Preferences are stored in `sdmc:/switch/megabonk_nx/prefs.kv`, and game saves are stored in `sdmc:/switch/megabonk_nx/files/`.
 
 ---
 
 ## Credits & License
+- **Sole Contributor / Maintainer:** [BanhMi93P](https://github.com/BanhMi93P).
 - **Game & Android Port:** *Megabonk* & **OpenBonk** ([martin2844/OpenBonk](https://github.com/martin2844/OpenBonk)).
-- **Switch Wrapper Lineage:** [BanhMi93P/heros-adventure-nx](https://github.com/BanhMi93P/heros-adventure-nx), [BanhMi93P/wod-nx](https://github.com/BanhMi93P/wod-nx), [BanhMi93P/miside-nx](https://github.com/BanhMi93P/miside-nx), [LaLemniscata/sd2-nx](https://github.com/LaLemniscata/sd2-nx), [simplePsyduck/cwkingdom_nx](https://github.com/simplePsyduck/cwkingdom_nx), `cloverpit_nx`, and upstream `so-loader` by Andy Nguyen (TheFloW), fgsfds, and Rinnegatamante (MIT License — see [LICENSE](LICENSE)).
-- **Graphics & Runtime:** `libnx` (devkitPro) and `switch-mesa` (OpenGL ES 3).
+- **Switch Wrapper & `deko3d` (`dkgles3`) Lineage:** [BanhMi93P/9dragons-nx](https://github.com/BanhMi93P/9dragons-nx), [BanhMi93P/fate-seeker-nx](https://github.com/BanhMi93P/fate-seeker-nx), [BanhMi93P/heros-adventure-nx](https://github.com/BanhMi93P/heros-adventure-nx), [BanhMi93P/wod-nx](https://github.com/BanhMi93P/wod-nx), [BanhMi93P/miside-nx](https://github.com/BanhMi93P/miside-nx), [LaLemniscata/sd2-nx](https://github.com/LaLemniscata/sd2-nx), [simplePsyduck/cwkingdom_nx](https://github.com/simplePsyduck/cwkingdom_nx), `cloverpit_nx`, and upstream `so-loader` by Andy Nguyen (TheFloW), fgsfds, and Rinnegatamante (MIT License — see [LICENSE](LICENSE)).
+- **Graphics & Runtime:** `libnx` (devkitPro), **`deko3d`** (`libdeko3d` + `uam`), and `switch-mesa` (legacy rollback).
