@@ -38,6 +38,45 @@ static uint64_t fnv1a_64(const char *s, size_t n) {
   return h;
 }
 
+static int restore_world_icon_instancing_layout(DkPackEntry *entry) {
+  /* The v3 pack flattens this shader's struct array into a single vec4 member.
+   * Its compiled std140 layout has 16 instances, each with two vec4[4] matrices. */
+  if (entry->stage != 0 ||
+      (entry->hash != 0xf90318b66ff8fb60ULL && entry->hash != 0x2838fe0ea2ddadeeULL) ||
+      entry->num_ubo_blocks != 1 || entry->ubo_blocks[0].size != 16 ||
+      entry->num_ubo_members != 1 ||
+      strcmp(entry->ubo_blocks[0].name, "UnityInstancing_PerDraw0") != 0 ||
+      strcmp(entry->ubo_members[0].name, "unity_Builtins0Array") != 0)
+    return 1;
+
+  enum { instance_count = 16, matrix_bytes = 64, instance_bytes = 2 * matrix_bytes };
+  DkPackUboMember *members = calloc(instance_count * 2, sizeof(*members));
+  if (!members)
+    return 0;
+
+  for (unsigned i = 0; i < instance_count; ++i) {
+    DkPackUboMember *object_to_world = &members[i * 2];
+    snprintf(object_to_world->name, sizeof(object_to_world->name),
+             "unity_Builtins0Array[%u].hlslcc_mtx4x4unity_ObjectToWorldArray", i);
+    object_to_world->offset = i * instance_bytes;
+    object_to_world->count = 4;
+    object_to_world->stride = 16;
+    object_to_world->gl_type = GL_FLOAT_VEC4;
+
+    DkPackUboMember *world_to_object = object_to_world + 1;
+    *world_to_object = *object_to_world;
+    snprintf(world_to_object->name, sizeof(world_to_object->name),
+             "unity_Builtins0Array[%u].hlslcc_mtx4x4unity_WorldToObjectArray", i);
+    world_to_object->offset += matrix_bytes;
+  }
+
+  free(entry->ubo_members);
+  entry->ubo_members = members;
+  entry->num_ubo_members = instance_count * 2;
+  entry->ubo_blocks[0].size = instance_count * instance_bytes;
+  return 1;
+}
+
 static inline uint32_t align_up32(uint32_t v, uint32_t a) {
   return (v + a - 1u) & ~(a - 1u);
 }
@@ -346,6 +385,10 @@ void dkgles_load_shader_pack(void) {
     e->uploaded = 0;
 
     pos = (pos + e_dksh_sz + 7u) & ~(size_t)7u;
+    if (!restore_world_icon_instancing_layout(e)) {
+      free(e->ubo_members);
+      continue;
+    }
 
     if (e->hash == 0 && e->stage == 0) g_dk.fallback_vs = e;
     if (e->hash == 1 && e->stage == 4) g_dk.fallback_fs = e;
@@ -996,6 +1039,15 @@ void dk_glGetActiveUniformBlockiv(GLuint program, GLuint uniformBlockIndex, GLen
   }
 }
 
+static size_t uniform_base_name_length(const char *name) {
+  size_t len = strlen(name);
+  return len >= 3 && memcmp(name + len - 3, "[0]", 3) == 0 ? len - 3 : len;
+}
+
+static int uniform_needs_array_suffix(const char *name, GLint size) {
+  return size > 1 && uniform_base_name_length(name) == strlen(name);
+}
+
 void dk_glGetActiveUniformsiv(GLuint program, GLsizei uniformCount, const GLuint *uniformIndices,
                               GLenum pname, GLint *params) {
   if (!params || !uniformIndices || uniformCount <= 0) return;
@@ -1015,7 +1067,7 @@ void dk_glGetActiveUniformsiv(GLuint program, GLsizei uniformCount, const GLuint
     switch (pname) {
       case GL_UNIFORM_TYPE:          params[i] = (GLint)tp; break;
       case GL_UNIFORM_SIZE:          params[i] = sz; break;
-      case GL_UNIFORM_NAME_LENGTH:   params[i] = (GLint)(strlen(nm) + (sz > 1 && !strchr(nm, '[') ? 3 : 0) + 1); break;
+      case GL_UNIFORM_NAME_LENGTH:   params[i] = (GLint)(strlen(nm) + (uniform_needs_array_suffix(nm, sz) ? 3 : 0) + 1); break;
       case GL_UNIFORM_BLOCK_INDEX:   params[i] = blk; break;
       case GL_UNIFORM_OFFSET:        params[i] = off; break;
       case GL_UNIFORM_ARRAY_STRIDE:  params[i] = ast; break;
@@ -1038,18 +1090,12 @@ void dk_glGetUniformIndices(GLuint program, GLsizei uniformCount, const GLchar *
   for (GLsizei i = 0; i < uniformCount; i++) {
     uniformIndices[i] = GL_INVALID_INDEX;
     if (!uniformNames[i]) continue;
-    char base[64];
-    const char *br = strchr(uniformNames[i], '[');
-    if (br) {
-      size_t l = (size_t)(br - uniformNames[i]);
-      if (l >= sizeof(base)) l = sizeof(base) - 1;
-      memcpy(base, uniformNames[i], l); base[l] = '\0';
-    } else {
-      snprintf(base, sizeof base, "%s", uniformNames[i]);
-    }
+    const char *query = uniformNames[i];
+    size_t query_len = uniform_base_name_length(query);
     for (GLuint idx = 0; idx < total; idx++) {
       const char *nm = NULL;
-      if (prog_get_uniform_info(p, idx, &nm, NULL, NULL, NULL, NULL, NULL, NULL) && nm && strcmp(nm, base) == 0) {
+      if (prog_get_uniform_info(p, idx, &nm, NULL, NULL, NULL, NULL, NULL, NULL) &&
+          nm && uniform_base_name_length(nm) == query_len && memcmp(nm, query, query_len) == 0) {
         uniformIndices[i] = idx;
         break;
       }
@@ -1114,7 +1160,7 @@ void dk_glGetProgramResourceiv(GLuint program, GLenum programInterface, GLuint i
     for (GLsizei i = 0; i < propCount && out_n < bufSize; i++) {
       GLint v = 0;
       switch (props[i]) {
-        case GL_NAME_LENGTH:  v = (GLint)(strlen(nm) + (sz > 1 && !strchr(nm, '[') ? 3 : 0) + 1); break;
+        case GL_NAME_LENGTH:  v = (GLint)(strlen(nm) + (uniform_needs_array_suffix(nm, sz) ? 3 : 0) + 1); break;
         case GL_TYPE:         v = (GLint)tp; break;
         case GL_ARRAY_SIZE:   v = sz; break;
         case GL_OFFSET:       v = off; break;
@@ -1235,7 +1281,7 @@ void dk_glGetActiveUniform(GLuint program, GLuint index, GLsizei bufSize,
   if (type) *type = found_type;
   char name_buf[96];
   const char *out_name = found_name;
-  if (found_sz > 1 && !strchr(found_name, '[')) {
+  if (uniform_needs_array_suffix(found_name, found_sz)) {
     snprintf(name_buf, sizeof(name_buf), "%s[0]", found_name);
     out_name = name_buf;
   }
