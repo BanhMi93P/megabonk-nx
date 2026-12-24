@@ -221,7 +221,26 @@ static void perf_log_write(const char *line) {
   }
 }
 
-#define TARGET_FRAME_NS (sd2_config.fps == 30 ? 33333333ull : 16666667ull)
+static int game_frame_limit(const char *path, int previous_limit) {
+  FILE *file = fopen(path, "r");
+  if (!file)
+    return previous_limit;
+
+  char line[256];
+  int limit = previous_limit;
+  while (fgets(line, sizeof line, file)) {
+    float requested;
+    int value_end = 0;
+    if (sscanf(line, " \"fps_limit\" : %f %n", &requested, &value_end) == 1 &&
+        (line[value_end] == '\0' || line[value_end] == ',' || line[value_end] == '}')) {
+      limit = requested >= 1.0f && requested < sd2_config.fps
+          ? (int)requested : sd2_config.fps;
+      break;
+    }
+  }
+  fclose(file);
+  return limit;
+}
 
 static int g_loop_running;
 static int g_focused = 1;
@@ -281,6 +300,11 @@ int cp_boot_and_run(void) {
   uint64_t frames = 0, last_log = now_ns();
   double win_ms_sum = 0.0, win_ms_max = 0.0;
   uint64_t t_boot = last_log;
+  uint64_t next_fps_update = 0;
+  int frame_limit = sd2_config.fps;
+  char game_settings_path[600];
+  snprintf(game_settings_path, sizeof game_settings_path,
+           "%s/files/Saves/LocalDir/config.json", cp_game_root());
 
   perf_log_write("# t_s,frame,fps_avg,frame_ms_avg,cpu_ms_avg,swap_ms_avg,frame_ms_max,heap_used_mb,gpua_live_mb,gpua_peak_mb,res,clk_cpu,clk_gpu,clk_emc\n");
 
@@ -346,9 +370,15 @@ int cp_boot_and_run(void) {
 
     mb_pgo_tick(frame_no);
 
+    /* Apply the Video menu's saved limit even without Android frame scheduling. */
+    if (frame_start >= next_fps_update) {
+      frame_limit = game_frame_limit(game_settings_path, frame_limit);
+      next_fps_update = frame_start + 1000000000ull;
+    }
+    uint64_t target_ns = (1000000000ull + frame_limit - 1) / frame_limit;
     uint64_t elapsed = now_ns() - frame_start;
-    if (elapsed < TARGET_FRAME_NS)
-      svcSleepThread(TARGET_FRAME_NS - elapsed);
+    if (elapsed < target_ns)
+      svcSleepThread(target_ns - elapsed);
     else
       svcSleepThread(0);
 
