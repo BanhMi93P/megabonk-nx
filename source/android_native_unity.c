@@ -72,12 +72,27 @@ u32 android_native_height(void) { return g_h; }
 /* Remember the last geometry so we can re-assert it (see nx_window_reassert). */
 static u32 g_geom_bw = 1920, g_geom_bh = 1080;
 
+#ifdef MB_BACKEND_DEKO3D
+static const u32 g_window_transform = NATIVE_WINDOW_TRANSFORM_FLIP_V;
+#else
+static const u32 g_window_transform = 0;
+#endif
+
+static void nx_window_apply_crop(NWindow *w, u32 width, u32 height) {
+#ifdef MB_BACKEND_DEKO3D
+  /* The swapchain owns the presentation crop once its fixed-size images exist. */
+  if (w->slots_configured != 0)
+    return;
+#endif
+  nwindowSetCrop(w, 0, 0, width, height);
+}
+
 static void nx_window_set_geom(NWindow *w, u32 bw, u32 bh) {
   g_geom_bw = bw; g_geom_bh = bh;
   if (w->slots_configured == 0)
     nwindowSetDimensions(w, bw, bh);
-  nwindowSetCrop(w, 0, 0, bw, bh);
-  nwindowSetTransform(w, 0u);   /* identity: landscape buffer -> landscape panel */
+  nx_window_apply_crop(w, bw, bh);
+  nwindowSetTransform(w, g_window_transform);
   /* Explicit swap interval. Left unset, presents are not throttled at the
    * compositor at all, so the only thing bounding submission rate is our own
    * loop -- which is exactly the failure mode that has been wedging vi. An
@@ -88,8 +103,8 @@ static void nx_window_set_geom(NWindow *w, u32 bw, u32 bh) {
     nlog++;
     u32 aw = 0, ah = 0;
     nwindowGetDimensions(w, &aw, &ah);
-    debugPrintf("[gfx] set_geom: render %ux%u, nwindow reports %ux%u, transform=0 (landscape)\n",
-                bw, bh, aw, ah);
+    debugPrintf("[gfx] set_geom: render %ux%u, nwindow reports %ux%u, transform=%u\n",
+                bw, bh, aw, ah, g_window_transform);
   }
 }
 
@@ -120,8 +135,8 @@ void nx_window_report(const char *when) {
 
 void nx_window_reassert(void) {
   NWindow *w = nwindowGetDefault();
-  nwindowSetCrop(w, 0, 0, g_geom_bw, g_geom_bh);
-  nwindowSetTransform(w, 0u);
+  nx_window_apply_crop(w, g_geom_bw, g_geom_bh);
+  nwindowSetTransform(w, g_window_transform);
 }
 
 ANativeWindow *android_native_window(void){

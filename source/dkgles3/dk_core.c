@@ -739,7 +739,8 @@ int dkgles_init(void) {
   nwindowReleaseBuffers(nw);
   nwindowSetDimensions(nw, (u32)g_dk.fb_w, (u32)g_dk.fb_h);
   nwindowSetCrop(nw, 0, 0, (u32)g_dk.fb_w, (u32)g_dk.fb_h);
-  nwindowSetTransform(nw, 0u);
+  /* The device renders from a lower-left origin, while VI expects top-left. */
+  nwindowSetTransform(nw, NATIVE_WINDOW_TRANSFORM_FLIP_V);
   nwindowSetSwapInterval(nw, 1);
 
   DkSwapchainMaker scm;
