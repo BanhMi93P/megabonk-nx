@@ -31,9 +31,11 @@
  * Use switch-mesa OpenGL ES 3 so both Ryujinx Canary and real Switch render natively. */
 #define MISIDE_USE_VULKAN 0
 
-/* Phase 3 First Boot safety: disable Boehm GC STW via il2cpp_gc_disable() until
- * Phase 4 validates long gameplay sessions. */
-#define CP_DISABLE_IL2CPP_GC 1
+/* Enable IL2CPP Boehm GC (incremental with gc-max-time-slice=3 in boot.config).
+ * Leaving it disabled leaks ~33 MB/min during combat until GC_generic_malloc_inner
+ * returns NULL and il2cpp_array_new_specific faults at libil2cpp.so+0x17f6284.
+ * Stop-the-world is handled by the 8-guard-verified pthread_kill_gc bridge. */
+#define CP_DISABLE_IL2CPP_GC 0
 
 #define CP_STUB_RENDERING_REFRESH 0
 #define CP_BUTTON_MAP_UNITY_ORDER 1

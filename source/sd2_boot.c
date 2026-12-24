@@ -175,7 +175,14 @@ static int resolve_all(void) {
 }
 #undef RESOLVE
 
+static int64_t (*g_gc_used_size)(void) = NULL;
+static int64_t (*g_gc_heap_size)(void) = NULL;
+
 static void disable_gc(void) {
+  g_gc_used_size =
+      (int64_t (*)(void))so_try_find_addr_rx(&il2cpp_mod, "il2cpp_gc_get_used_size");
+  g_gc_heap_size =
+      (int64_t (*)(void))so_try_find_addr_rx(&il2cpp_mod, "il2cpp_gc_get_heap_size");
 #if CP_DISABLE_IL2CPP_GC
   void (*gc_set_mode)(int) =
       (void (*)(int))so_try_find_addr_rx(&il2cpp_mod, "il2cpp_gc_set_mode");
@@ -186,7 +193,14 @@ static void disable_gc(void) {
   debugPrintf("[boot] il2cpp GC disabled for Phase 3 bring-up (set_mode=%s disable=%s)\n",
               gc_set_mode ? "ok" : "absent", gc_disable ? "ok" : "absent");
 #else
-  debugPrintf("[boot] il2cpp GC left enabled\n");
+  int (*gc_is_disabled)(void) =
+      (int (*)(void))so_try_find_addr_rx(&il2cpp_mod, "il2cpp_gc_is_disabled");
+  int (*gc_is_incremental)(void) =
+      (int (*)(void))so_try_find_addr_rx(&il2cpp_mod, "il2cpp_gc_is_incremental");
+  int dis = gc_is_disabled ? gc_is_disabled() : -1;
+  int inc = gc_is_incremental ? gc_is_incremental() : -1;
+  debugPrintf("[boot] il2cpp GC left enabled (disabled=%d incremental=%d) -- STW handled by pthread_kill_gc bridge\n",
+              dis, inc);
 #endif
 }
 
@@ -351,6 +365,8 @@ int cp_boot_and_run(void) {
       unsigned heap_mb = (unsigned)((size_t)mi.uordblks >> 20);
       unsigned glive = cp_gpua_live_mb();
       unsigned gpeak = cp_gpua_peak_mb();
+      unsigned gc_used_mb = g_gc_used_size ? (unsigned)((uint64_t)g_gc_used_size() >> 20) : 0;
+      unsigned gc_heap_mb = g_gc_heap_size ? (unsigned)((uint64_t)g_gc_heap_size() >> 20) : 0;
       double t_s = (double)(t - t_boot) / 1e9;
 
       unsigned clk_cpu = 0, clk_gpu = 0, clk_emc = 0;
@@ -360,9 +376,9 @@ int cp_boot_and_run(void) {
       float uudt = g_tprobe.get_udt ? g_tprobe.get_udt()   : -1.0f;
       float uts = g_tprobe.get_scale ? g_tprobe.get_scale() : -1.0f;
       int32_t ufc = g_tprobe.get_fc ? g_tprobe.get_fc()    : -1;
-      debugPrintf("[perf] frame=%llu fps=%.1f render_avg=%.1fms cpu=%.1fms swap=%.1fms render_max=%.1fms heap=%uMB gpua=%u/%uMB clk=%u/%u/%u | t=%.2f dt=%.5f udt=%.5f ts=%.2f fc=%d\n",
+      debugPrintf("[perf] frame=%llu fps=%.1f render_avg=%.1fms cpu=%.1fms swap=%.1fms render_max=%.1fms heap=%uMB gpua=%u/%uMB gc=%u/%uMB clk=%u/%u/%u | t=%.2f dt=%.5f udt=%.5f ts=%.2f fc=%d\n",
                   (unsigned long long)frame_no, fps_avg, ms_avg, cpu_avg, swap_avg, win_ms_max,
-                  heap_mb, glive, gpeak, clk_cpu, clk_gpu, clk_emc, ut, udt, uudt, uts, (int)ufc);
+                  heap_mb, glive, gpeak, gc_used_mb, gc_heap_mb, clk_cpu, clk_gpu, clk_emc, ut, udt, uudt, uts, (int)ufc);
       mb_etc2_log_stats();
       char pline[288];
       snprintf(pline, sizeof pline, "%.1f,%llu,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%dx%d,%u,%u,%u\n",

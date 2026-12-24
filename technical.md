@@ -550,3 +550,34 @@ nouveau/horizon: VA teardown free 0x1ffff80000 failed: 0x195c; quarantining VA r
   - Tự nâng cấp `assets/bin/Data/boot.config`: `199 B → 271 B` (`background-job-worker-count=4`, `gfx-threading-mode=1`).
   - Tự đóng gói `base.apk`: **`19,082,453 B`** (**khớp đúng từng byte** với bản Python `stage_sd.ps1`!), `19` entries, `0` non-stored (`ZIP_STORED` 100%), `zipfile.testzip() == None`, `boot.config` trong `base.apk` khớp 100% file rời, SHA-256 `600AA1C309332C14F498198EABCE19974E903246032D4D49087F1D638D86B913`.
   - Unity load `base.apk` & shader compile OK (`00:00:49.753`), `FastLoad OFF` (`00:00:53.484`), **`LOGS_COUNT=0`**, **`EMU_ERR_LINES=0`**.
+
+---
+
+## 17. Release `v1.0.2` — Phân tích 2 crash người dùng (`crash 1` & `crash 2`) & bật lại IL2CPP Boehm GC
+
+### 17.1. Phân tích crash (`temp/hw_user_crashes_v101/crash {1,2}/crash.log`)
+- Cả 2 crash đều **trùng khít 100% chữ ký**:
+  - `type=0x101  esr=92000045  far=0000000000000000`
+  - `pc=libil2cpp.so+0x17f6284` (`lr=libil2cpp.so+0x17f6284`) — `str x19, [x0]` với `x0=0`
+  - `bt #00 libil2cpp.so+0x1818590` (`Runtime::Invoke`), `#01/#02` NRO trampoline
+- Disassembly `libil2cpp.so`:
+  - `0x17f61ac` (`il2cpp_array_new_specific`) gọi `0x182c680` (`GC_generic_malloc_inner(size, PTRFREE)`) → trả về **`NULL` (`x0=0`)** → `0x17f6284` ghi `str x19, [x0]` → NULL deref!
+- **Nguyên nhân gốc**: `source/config.h` vẫn để `CP_DISABLE_IL2CPP_GC 1` từ Phase 3 bring-up. Đối chiếu `HW Test #10` (`temp/hw_test10_gles3_logs/`):
+  - `perf.log`: `heap_used_mb` tăng đều một chiều từ **`1,846 MB → 2,080 MB`** trong ~7 phút (**`~33 MB/phút`** không bao giờ giảm).
+  - `megabonk_nx.log`: `fb alloc 16.0 MB` lặp lại liên tục (`7→17→31→47→63→79→95→111→127→143→159→175 MB`), cứ ~40–45 giây xin thêm một block `16 MB` cho Boehm heap → cạn sạch RAM sau ~10–15 phút chơi.
+- Trong khi đó, `pthread_kill_gc` bridge trong `source/libc_shim.c` đã có đủ **4 GC globals** (`0x3c34eb8/ebc/ec0`, `0x3e56e98`) và **8 instruction guard words** đã khớp 100% với `libil2cpp.so` `0.1.45` (cùng cấu hình `CP_DISABLE_IL2CPP_GC 0` như `miside-nx` và `heros-adventure-nx`).
+
+### 17.2. Thay đổi & xác minh Ryujinx Runs #13A / #13B (`v1.0.2`)
+- **Code**:
+  - `source/config.h`: đổi `CP_DISABLE_IL2CPP_GC` từ `1` → `0`.
+  - `source/sd2_boot.c`: log trạng thái `il2cpp_gc_is_disabled`/`il2cpp_gc_is_incremental` lúc boot và thêm telemetry `gc=%u/%uMB` (`il2cpp_gc_get_used_size` / `il2cpp_gc_get_heap_size`) mỗi 5s khi `log=1` (0 overhead ở Release `log=0`, giữ nguyên schema CSV `perf.log`).
+  - `Makefile` / `source/main.c` / `tools/build.ps1`: nâng phiên bản lên `1.0.2`.
+- **Build**: `make clean && make PGO=use -j4` → `megabonk_nx.nro` (**`7,314,273 B` / `6.98 MB`**), NACP `Title='Megabonk'`, `Author='Bánh Mì'`, `Version='1.0.2'`, `0` symbol `__gcov_*`/`__wrap_fopen`.
+- **Ryujinx Run #13A (`log=1`, 120s — `temp/ryujinx_v102_gc120_logs/`)**:
+  - `[boot] il2cpp GC left enabled (disabled=0 incremental=0) -- STW handled by pthread_kill_gc bridge`
+  - `[gc] bridge guards OK (8 instruction words matched)`, `suspend_sig=30 restart_sig=24`, `stop-world`/`start-world` OK.
+  - `heap=1817MB` **phẳng tuyệt đối** suốt `frame=330..3611`, `gc` dao động **`21..26 / 26 MB`** (thu hồi `2–3 MB` đều mỗi chu kỳ).
+  - **`59.4–59.7 FPS` (`5.0–5.5 ms/frame`)**, `render_max=37.7–42.1 ms` ở khung có STW GC (lưu ý: `incremental=0`, cần theo dõi cảm giác khựng nhẹ khi test lâu trên Switch thật).
+  - `EMU_ERR_LINES=0`.
+- **Ryujinx Run #13B (Release `log=0, debug=0`, 55s — `temp/ryujinx_v102_rel_emu.log`)**:
+  - `Megabonk v1.0.2`, shader compile OK, `RUN13B_LOGS_COUNT=0`, `RUN13B_EMU_ERR_LINES=0`.

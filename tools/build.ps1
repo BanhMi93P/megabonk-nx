@@ -34,7 +34,7 @@ if (!(Test-Path $nro)) { throw "Expected output missing: $nro" }
 $sizeMB = [math]::Round((Get-Item $nro).Length / 1MB, 2)
 Write-Host "[build] SUCCESS: $nro ($sizeMB MB)"
 
-# Verify NACP UTF-8 author ("Bánh Mì") and title ("Megabonk") and version ("1.0.1")
+# Verify NACP UTF-8 author ("Bánh Mì") and title ("Megabonk") and version ("1.0.2")
 $nacp = Join-Path $Temp "megabonk_nx.nacp"
 if (Test-Path $nacp) {
     $bytes = [System.IO.File]::ReadAllBytes($nacp)

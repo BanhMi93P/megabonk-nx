@@ -399,9 +399,9 @@ int main(int argc, char *argv[]) {
 
   socketInitializeDefault();
 #if MISIDE_USE_VULKAN
-  debugPrintf("[boot] === megabonk_nx v1.0.1 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / Vulkan NVK) ===\n");
+  debugPrintf("[boot] === megabonk_nx v1.0.2 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / Vulkan NVK) ===\n");
 #else
-  debugPrintf("[boot] === megabonk_nx v1.0.1 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / OpenGLES3 switch-mesa) ===\n");
+  debugPrintf("[boot] === megabonk_nx v1.0.2 start (Megabonk / OpenBonk 0.1.45 / Unity 2023.2.22f1 / OpenGLES3 switch-mesa) ===\n");
 #endif
   debugPrintf("[boot] cfg: log=%d debug=%d fps=%d vsync=%d res=%dx%d oc=%d vk_diag=%d show_fps=%d low_perf=%d lua_mods=%d\n",
               sd2_config.log, sd2_config.debug, sd2_config.fps, sd2_config.vsync,

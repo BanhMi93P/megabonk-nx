@@ -9,9 +9,9 @@
 > Compatibility loader / wrapper for running **Megabonk** (from the unofficial **OpenBonk `0.1.45-beta` Android `arm64-v8a`** Unity `2023.2.22f1` / IL2CPP v29 / OpenGL ES 3 build via `switch-mesa`) on **Nintendo Switch** (Atmosphère CFW).
 >
 > - **Author / Maintainer:** [Bánh Mì (BanhMi93P)](https://github.com/BanhMi93P)
-> - **Release Version:** `1.0.1`
-> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.1.zip` / `megabonk_nx.nro`)](https://github.com/BanhMi93P/megabonk-nx/releases)
-> - **Current Status:** `v1.0.1` — **Auto-generates pure `ZIP_STORED` `base.apk` & upgrades `assets/bin/Data/boot.config` directly on the Switch on first launch (no Python or PowerShell required!)**. Boots cleanly into `MainMenu` and `GeneratedMap` (`MapForest`) with **100% default in-game graphics**, **`1072×603`** default render resolution (`vsync=0`), **multi-threaded GLES3** (`UnityGfxDeviceWorker` pinned to dedicated **Core 1**), **3-core fast ETC2/EAC decoder** (`719 ms` for `175.76 MPix` on Switch hardware, bit-exact verified), **64-bit L1D GPU arena** (`480 MB`), **`23/23` `64 MB` allocator region patch**, **Switch-trained `-O3` + 2-Pass GCC 16.1.0 PGO** (`10,585` frames of real Switch heavy-3D combat), **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash). Tested **7 minutes / `10,585` frames, `0` crashes** (`46–54 FPS` `MainMenu`, `37–54 FPS` early/mid gameplay, `23–34 FPS` steady combat at stock `1020/307/1331 MHz` even during PGO instrumentation).
+> - **Release Version:** `1.0.2`
+> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.2.zip` / `megabonk_nx.nro`)](https://github.com/BanhMi93P/megabonk-nx/releases)
+> - **Current Status:** `v1.0.2` — **Re-enables IL2CPP Boehm GC** (fixes the long-session managed-heap OOM crash at `libil2cpp.so+0x17f6284`, `far=0x0`) + **auto-generates pure `ZIP_STORED` `base.apk` & upgrades `assets/bin/Data/boot.config` directly on the Switch on first launch (no Python or PowerShell required!)**. Boots cleanly into `MainMenu` and `GeneratedMap` (`MapForest`) with **100% default in-game graphics**, **`1072×603`** default render resolution (`vsync=0`), **multi-threaded GLES3** (`UnityGfxDeviceWorker` pinned to dedicated **Core 1**), **3-core fast ETC2/EAC decoder** (`719 ms` for `175.76 MPix` on Switch hardware, bit-exact verified), **64-bit L1D GPU arena** (`480 MB`), **`23/23` `64 MB` allocator region patch**, **Switch-trained `-O3` + 2-Pass GCC 16.1.0 PGO** (`10,585` frames of real Switch heavy-3D combat), **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash). Tested **7 minutes / `10,585` frames, `0` crashes** (`46–54 FPS` `MainMenu`, `37–54 FPS` early/mid gameplay, `23–34 FPS` steady combat at stock `1020/307/1331 MHz` even during PGO instrumentation).
 
 ---
 
@@ -68,7 +68,7 @@ This script automatically:
 
 ## 2. Nintendo Switch SD Card Directory Structure
 
-Download `megabonk_nx-v1.0.1.zip` (extract directly to `sdmc:/`) or `megabonk_nx.nro` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the extracted game files so your SD card looks like this:
+Download `megabonk_nx-v1.0.2.zip` (extract directly to `sdmc:/`) or `megabonk_nx.nro` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the extracted game files so your SD card looks like this:
 
 ```text
 sdmc:/
