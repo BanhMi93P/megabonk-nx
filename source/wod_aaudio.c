@@ -105,13 +105,22 @@ typedef struct {
 
 static AAudioStreamObj *g_active_stream = NULL;
 
+static inline int16_t f32_to_i16(float v) {
+  if (v >  1.0f) v =  1.0f;
+  if (v < -1.0f) v = -1.0f;
+  return (int16_t)(v * 32767.0f);
+}
+
+static inline float catmull_rom(float p0, float p1, float p2, float p3, float t) {
+  float a = -0.5f * p0 + 1.5f * p1 - 1.5f * p2 + 0.5f * p3;
+  float b =         p0 - 2.5f * p1 + 2.0f * p2 - 0.5f * p3;
+  float c = -0.5f * p0             + 0.5f * p2;
+  return ((a * t + b) * t + c) * t + p1;
+}
+
 static void float_to_i16(const float *src, int16_t *dst, size_t samples) {
-  for (size_t i = 0; i < samples; i++) {
-    float v = src[i];
-    if (v >  1.0f) v =  1.0f;
-    if (v < -1.0f) v = -1.0f;
-    dst[i] = (int16_t)(v * 32767.0f);
-  }
+  for (size_t i = 0; i < samples; i++)
+    dst[i] = f32_to_i16(src[i]);
 }
 
 static void aaudio_pump_main(void *arg) {
@@ -120,10 +129,18 @@ static void aaudio_pump_main(void *arg) {
   uint8_t tls[BIONIC_TLS_SIZE] __attribute__((aligned(16)));
   install_bionic_tls(tls);
 
-  const int frames = st->frames_per_burst;
-  const int ch = st->channels;
-  const size_t data_bytes = (size_t)frames * (size_t)ch * sizeof(int16_t);
-  const size_t buf_bytes  = (data_bytes + 0xFFFu) & ~(size_t)0xFFFu;
+  const int src_frames = st->frames_per_burst;
+  const int src_ch     = st->channels;
+  const int src_rate   = st->sample_rate;
+  const int dst_rate   = WOD_AAUDIO_RATE;
+  const int dst_ch     = 2;
+  const int need_resample = (src_rate != dst_rate);
+  const int max_out_frames = need_resample
+      ? (int)(((uint64_t)src_frames * (uint64_t)dst_rate) / (uint64_t)src_rate) + 4
+      : src_frames;
+  const size_t max_data_bytes = (size_t)max_out_frames * (size_t)dst_ch * sizeof(int16_t);
+  const size_t buf_bytes      = (max_data_bytes + 0xFFFu) & ~(size_t)0xFFFu;
+  const uint64_t phase_step   = ((uint64_t)src_rate << 32) / (uint64_t)dst_rate;
 
   for (int i = 0; i < WOD_AAUDIO_BUFS; i++) {
     st->pcm_bufs[i] = memalign(0x1000, buf_bytes);
@@ -131,20 +148,32 @@ static void aaudio_pump_main(void *arg) {
     st->aud_bufs[i].next        = NULL;
     st->aud_bufs[i].buffer      = st->pcm_bufs[i];
     st->aud_bufs[i].buffer_size = buf_bytes;
-    st->aud_bufs[i].data_size   = data_bytes;
+    st->aud_bufs[i].data_size   = max_data_bytes;
     st->aud_bufs[i].data_offset = 0;
   }
-  st->float_scratch = (float *)memalign(64, (size_t)frames * (size_t)ch * sizeof(float));
+
+  const size_t cb_bytes = (size_t)src_frames * (size_t)src_ch * sizeof(float);
+  void *cb_buf = memalign(64, cb_bytes);
+  float *src_stereo = need_resample
+      ? (float *)memalign(64, (size_t)(src_frames + 3) * 2 * sizeof(float))
+      : NULL;
+  st->float_scratch = (float *)cb_buf;
+
+  float hist[3][2];
+  memset(hist, 0, sizeof(hist));
+  uint64_t phase = 0;
 
   int primed = 0;
   int next_idx = 0;
 
-  debugPrintf("[aaudio] pump thread started (%d Hz, %d ch, fmt=%d, burst=%d)\n",
-              st->sample_rate, ch, st->format, frames);
+  debugPrintf("[aaudio] pump thread started (src=%d Hz %dch -> audout=%d Hz %dch, fmt=%d, burst=%d, max_out=%d)\n",
+              src_rate, src_ch, dst_rate, dst_ch, st->format, src_frames, max_out_frames);
 
   while (st->run_thread) {
     int cur_state = st->state;
     if (cur_state != AAUDIO_STREAM_STATE_STARTED) {
+      memset(hist, 0, sizeof(hist));
+      phase = 0;
       svcSleepThread(5000000ULL);
       continue;
     }
@@ -165,27 +194,95 @@ static void aaudio_pump_main(void *arg) {
     }
 
     int16_t *dst = (int16_t *)out_buf->buffer;
-    memset(dst, 0, data_bytes);
+    memset(cb_buf, 0, cb_bytes);
 
     if (st->data_cb && st->state == AAUDIO_STREAM_STATE_STARTED) {
-      int32_t cb_res = AAUDIO_CALLBACK_RESULT_CONTINUE;
-      if (st->format == AAUDIO_FORMAT_PCM_FLOAT) {
-        memset(st->float_scratch, 0, (size_t)frames * (size_t)ch * sizeof(float));
-        cb_res = st->data_cb(st, st->data_user, st->float_scratch, frames);
-        float_to_i16(st->float_scratch, dst, (size_t)frames * (size_t)ch);
-      } else {
-        cb_res = st->data_cb(st, st->data_user, dst, frames);
-      }
+      int32_t cb_res = st->data_cb(st, st->data_user, cb_buf, src_frames);
       if (cb_res == AAUDIO_CALLBACK_RESULT_STOP) {
         st->state = AAUDIO_STREAM_STATE_STOPPED;
       }
     }
 
-    armDCacheFlush(dst, data_bytes);
-    audoutAppendAudioOutBuffer(out_buf);
+    int out_frames = 0;
+    if (!need_resample) {
+      if (st->format == AAUDIO_FORMAT_PCM_FLOAT) {
+        const float *f = (const float *)cb_buf;
+        if (src_ch == 2) {
+          float_to_i16(f, dst, (size_t)src_frames * 2);
+        } else {
+          for (int i = 0; i < src_frames; i++) {
+            int16_t s = f32_to_i16(f[i]);
+            dst[i * 2 + 0] = s;
+            dst[i * 2 + 1] = s;
+          }
+        }
+      } else {
+        const int16_t *s16 = (const int16_t *)cb_buf;
+        if (src_ch == 2) {
+          memcpy(dst, s16, (size_t)src_frames * 2 * sizeof(int16_t));
+        } else {
+          for (int i = 0; i < src_frames; i++) {
+            int16_t s = s16[i];
+            dst[i * 2 + 0] = s;
+            dst[i * 2 + 1] = s;
+          }
+        }
+      }
+      out_frames = src_frames;
+    } else if (src_stereo) {
+      memcpy(src_stereo, hist, sizeof(hist));
+      float *dst_f = src_stereo + 6;
+      if (st->format == AAUDIO_FORMAT_PCM_FLOAT) {
+        const float *f = (const float *)cb_buf;
+        if (src_ch == 2) {
+          memcpy(dst_f, f, (size_t)src_frames * 2 * sizeof(float));
+        } else {
+          for (int i = 0; i < src_frames; i++) {
+            dst_f[i * 2 + 0] = f[i];
+            dst_f[i * 2 + 1] = f[i];
+          }
+        }
+      } else {
+        const int16_t *s16 = (const int16_t *)cb_buf;
+        const float inv = 1.0f / 32768.0f;
+        if (src_ch == 2) {
+          for (int i = 0; i < src_frames * 2; i++)
+            dst_f[i] = (float)s16[i] * inv;
+        } else {
+          for (int i = 0; i < src_frames; i++) {
+            float v = (float)s16[i] * inv;
+            dst_f[i * 2 + 0] = v;
+            dst_f[i * 2 + 1] = v;
+          }
+        }
+      }
+
+      while ((phase >> 32) < (uint64_t)src_frames && out_frames < max_out_frames) {
+        uint32_t idx = (uint32_t)(phase >> 32);
+        float t = (float)(phase & 0xFFFFFFFFu) * (1.0f / 4294967296.0f);
+        for (int c = 0; c < 2; c++) {
+          float v = catmull_rom(src_stereo[(idx + 0) * 2 + c],
+                                src_stereo[(idx + 1) * 2 + c],
+                                src_stereo[(idx + 2) * 2 + c],
+                                src_stereo[(idx + 3) * 2 + c], t);
+          dst[out_frames * 2 + c] = f32_to_i16(v);
+        }
+        out_frames++;
+        phase += phase_step;
+      }
+      memcpy(hist, &src_stereo[(size_t)src_frames * 2], sizeof(hist));
+      phase -= ((uint64_t)src_frames << 32);
+    }
+
+    if (out_frames > 0) {
+      out_buf->data_size = (size_t)out_frames * (size_t)dst_ch * sizeof(int16_t);
+      armDCacheFlush(dst, out_buf->data_size);
+      audoutAppendAudioOutBuffer(out_buf);
+    }
   }
 
-  free(st->float_scratch);
+  free(src_stereo);
+  free(cb_buf);
   st->float_scratch = NULL;
   for (int i = 0; i < WOD_AAUDIO_BUFS; i++) {
     free(st->pcm_bufs[i]);
@@ -251,7 +348,8 @@ static int32_t shim_AAudioStreamBuilder_openStream(AAudioBuilder *b, AAudioStrea
 
   st->format = (b->format == AAUDIO_FORMAT_PCM_I16) ? AAUDIO_FORMAT_PCM_I16 : AAUDIO_FORMAT_PCM_FLOAT;
   st->channels = (b->channels == 1 || b->channels == 2) ? b->channels : 2;
-  st->sample_rate = WOD_AAUDIO_RATE;
+  st->sample_rate = (b->sample_rate >= 8000 && b->sample_rate <= 96000)
+                      ? b->sample_rate : WOD_AAUDIO_RATE;
   st->frames_per_burst = (b->cb_frames >= 64 && b->cb_frames <= 4096) ? b->cb_frames : WOD_AAUDIO_BURST;
   st->buf_cap = (b->buf_cap >= st->frames_per_burst * 2) ? b->buf_cap : (st->frames_per_burst * 4);
   st->buf_size = st->frames_per_burst * 2;
@@ -276,8 +374,9 @@ static int32_t shim_AAudioStreamBuilder_openStream(AAudioBuilder *b, AAudioStrea
 
   g_active_stream = st;
   *stream_out = st;
-  debugPrintf("[aaudio] openStream: asked %d Hz %d ch fmt=%d -> granted %d Hz burst=%d audout=%d\n",
+  debugPrintf("[aaudio] openStream: asked %d Hz %d ch fmt=%d -> stream %d Hz (audout %d Hz 2ch resample=%d) burst=%d audout=%d\n",
               b->sample_rate, b->channels, b->format, st->sample_rate,
+              WOD_AAUDIO_RATE, (st->sample_rate != WOD_AAUDIO_RATE || st->channels != 2) ? 1 : 0,
               st->frames_per_burst, st->audout_ready);
   return AAUDIO_OK;
 }

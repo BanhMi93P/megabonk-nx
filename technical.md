@@ -702,3 +702,31 @@ nouveau/horizon: VA teardown free 0x1ffff80000 failed: 0x195c; quarantining VA r
   - **`38/40` file khớp 100%** profile Switch thật (gồm cả 5 file `dk_*.c`), chỉ có `libc_shim.c` (do thêm `MAP_FIXED`) và `sd2_boot.c` (do `#ifdef MB_PGO_GEN`) có `-Wcoverage-mismatch` dự kiến.
   - **`0` symbol `__gcov_init`/`__gcov_dump`/`__gcov_reset`/`__wrap_fopen`**.
 - **Ryujinx Run #6** (`temp/ryujinx_deko3d_v103_rel_emu.log`, 58.2s): `exitedEarly=False`, `megabonk_nx/logs/` trống **`0` file**, `pgo_data` không tồn tại, **`0` lỗi `|E|`**.
+
+---
+
+## 22. Chốt 3 Bugfix PR #3, Sửa Âm Thanh `24→48 kHz` & Đánh Giá `Lossless.dll`
+
+### 22.1. PR #3 (`Vasin228`) — Giữ 3 sửa lỗi cốt lõi, loại bỏ FrameGen thử nghiệm
+- **Giữ lại trên `main` local (`cbe96a7`)**:
+  1. `7300512`: Giữ `NATIVE_WINDOW_TRANSFORM_FLIP_V` (`transform=2`) và không ghi đè `nwindowSetCrop` khi `slots_configured != 0` (`source/android_native_unity.c`, `source/dkgles3/dk_core.c`) — khớp `dkSwapchainCreate` trong `libdeko3d.a`.
+  2. `7ad6eb3`: Đọc `"fps_limit"` từ `files/Saves/LocalDir/config.json` mỗi 1s, trần `sd2_config.fps` (`source/sd2_boot.c`).
+  3. `cbe96a7`: Sửa metadata `UnityInstancing_PerDraw0` cho 2 shader VS icon Moai/Shrine `0x2838fe0ea2ddadee` và `0xf90318b66ff8fb60` (`16 B / 1 member` → `2048 B / 32 members`) khi load DKPK v3 + sửa `uniform_base_name_length()` (`source/dkgles3/dk_shaders.c`).
+- **Loại bỏ `f365dfc` (FrameGen `deko3d` 30→60)**: người dùng xác nhận game chạy native `>4x FPS`, bật tùy chọn này ép khóa xuống `<=30 FPS` nên không có ích.
+
+### 22.2. Sửa lỗi âm thanh/nhạc chạy nhanh `2.0×` (`source/wod_aaudio.c`)
+- Log Switch thật (`temp/hw_test12_deko3d_pgo_logs/megabonk_nx.log`): `[aaudio] openStream: asked 24000 Hz 2 ch fmt=2 -> granted 48000 Hz burst=1024 audout=1`.
+- FMOD mix `24,000 Hz` và không gọi `AAudioStream_getSampleRate()`; đẩy thẳng `1024` sample `24 kHz` vào `audout` cố định `48 kHz` làm nhạc/SFX nhanh đúng **`2.0×`** (+1 quãng tám) và tốn 2× CPU FMOD.
+- Giải pháp: giữ đúng `st->sample_rate = b->sample_rate` (`8000..96000`), thêm **4-point Catmull-Rom cubic resampler** (`hist[3][2]` + Q32 fixed-point phase, `1024 → 2048` frame chính xác cho `24→48 kHz`, hỗ trợ `PCM_FLOAT`/`PCM_I16` mono/stereo, fast path 1:1 khi `48 kHz`, reset `hist`/`phase` khi pause/resume).
+- Build `BACKEND=deko3d PGO=use` → `megabonk_nx.nro` (**`1,944,417 B` / `1.85 MB`**), **`0`** symbol `__gcov_*`/`__wrap_fopen`/`mb_framegen`.
+- **Ryujinx Clean Test (`temp/ryujinx_clean_nofg_logs/`)**: `transform=2`, `stream 24000 Hz (audout 48000 Hz 2ch resample=1) burst=1024 audout=1`, `max_out=2052`, `miss_sh=0`, `0` `[dkgles3/ERR]`, `0` `[framegen]`, `0` `crash.log`, `0` `|E|`.
+
+### 22.3. Đánh giá khả thi `E:\!port\Megabonk\framegen\Lossless.dll` (KHÔNG khả thi trên Switch)
+- **Kết quả phân tích PE/DXBC trực tiếp**:
+  - `Lossless Scaling v3.3.0.0`, **`6,267,904 B`**, Windows x86_64 PE (`.rsrc` chứa **`234` shader compute DirectX 11 `CS_5_0` DXBC**, tổng **`5,900,308 B` / `149,204` lệnh**, **`167/234` dùng FP16/min-precision**).
+  - 2 nhóm resource ID: `101..302` (`202` shader, `129,127` lệnh, max `3,073` lệnh/shader) và `401..432` (**`32` shader**, `20,077` lệnh, `27/32` FP16, max `1,526` lệnh/shader); ràng buộc tối đa **`CBV=2`, `SRV=17`, `UAV=8`, `SAMP=2`**.
+- **4 rào cản khiến LSFG không khả thi trên Nintendo Switch (Tegra X1 GM20B)**:
+  1. **Năng lực GPU & thiếu FP16 2×**: Steam Deck (`3,200 GFLOPS FP16`, `88 GB/s`) vẫn tốn `4–6 ms/frame` cho LSFG 3.1 @ 720p; Tegra X1 chỉ có `157 GFLOPS` (stock) – `393 GFLOPS` (high OC), `25.6 GB/s`, không có FP16 2× → ước tính **`~25–60 ms/frame`** riêng cho compute LSFG, kéo tụt game xuống ~10–15 FPS.
+  2. **Màn hình cố định 60 Hz (không VRR/120 Hz)**: Mọi FrameGen 2× đều buộc khóa FPS thật xuống `30 FPS` (`30 thật + 30 giả`), tệ hơn hẳn native `4x+ FPS`.
+  3. **Thiếu toolchain biên dịch runtime trên Switch**: Muốn người dùng chỉ chép `Lossless.dll` vào `lsfg/` (không vi phạm bản quyền đóng gói shader) phải nhúng đồng thời `DXBC→SPIR-V` (`dxvk`) + `SPIR-V→GLSL` + compiler sang Maxwell chạy trên ARM64 Switch.
+  4. **VRAM**: Pipeline LSFG cần thêm `~60–100 MB` texture `RGBA16F`, trong khi `megabonk_nx` đang dùng `240/256 MB` `img_pool`.
