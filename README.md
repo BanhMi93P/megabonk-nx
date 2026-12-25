@@ -9,15 +9,13 @@
 > Compatibility loader / wrapper for running **Megabonk** (from the unofficial **OpenBonk `0.1.45-beta` Android `arm64-v8a`** Unity `2023.2.22f1` / IL2CPP v29 build) natively on **Nintendo Switch** (Atmosphère CFW) via **`deko3d` (`dkgles3` + DKPK v3 offline shader pack)**.
 >
 > - **Author / Maintainer:** [Bánh Mì (BanhMi93P)](https://github.com/BanhMi93P)
-> - **Release Version:** `1.0.3`
-> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.3.zip` / `megabonk_nx.nro` + `shaders.dkpack`)](https://github.com/BanhMi93P/megabonk-nx/releases)
-> - **Current Status:** `v1.0.3` — **Major upgrade to native `deko3d` (`dkgles3` + DKPK v3)** (`1.84 MB` NRO vs `6.98 MB`, **`-585 MB` RAM / `-282 MB` VRAM** vs `v1.0.2`, **`4,798` precompiled Tegra X1 Maxwell shaders**, `miss_sh=0`, zero runtime shader stutter!). Includes:
->   - **Boehm GC `GC_unmap()` `MAP_FIXED` crash fix** (`libil2cpp.so+0x1828dc0` mid-game `abort()`).
->   - **Accurate sRGB brightness fix** (`GL_EXT_texture_sRGB_decode` / `GL_SKIP_DECODE_EXT`, `GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING`, `EGL_GL_COLORSPACE_LINEAR`).
->   - **Small-ETC2 UI button fix** (automatic software ETC2/EAC decode for `<64px` textures via `mb_etc2_decode_gl`).
->   - **Switch combat-trained `-O3` + 2-Pass GCC 16.1.0 PGO** across **40/40** modules (including all 5 `dkgles3` files) from **`15,473` frames (8.4 minutes)** of real Switch heavy-3D combat.
->   - **Real Switch Benchmarks** (`1072×603`, `vsync=0`, 100% default graphics): `MainMenu` **`57–59.6 FPS`**, `GeneratedMap` **`49.45 FPS @ mild OC (1224/460 MHz)`** and **`27–44 FPS @ stock (1020/307 MHz)`** (`heap` flat `1,264–1,270 MB`, `img=240/256 MB`, `miss_sh=0`).
->   - Retains **on-Switch auto `base.apk` builder + `boot.config` upgrade**, **native `48 kHz` AAudio FMOD audio**, direct **OpenBonk Joy-Con / Pro Controller** bridge + touchscreen, **1-draw-call VAO FPS counter** (`L + R + Minus`), and **crash-only Release logging** (`log=0`, `logs/crash.log` still written on crash).
+> - **Release Version:** `1.0.4`
+> - **Download:** [GitHub Releases (`megabonk_nx-v1.0.4.zip` / `megabonk_nx.nro` + `shaders.dkpack`)](https://github.com/BanhMi93P/megabonk-nx/releases)
+> - **Current Status:** `v1.0.4` — **Lossless Scaling Frame Generation (`lsfg-deko3d`)** reaching **60 FPS at stock Switch clocks**, **2.0× audio speed fix**, and **`deko3d` presentation/shader fixes** on top of `v1.0.3`'s native `deko3d` (`dkgles3` + DKPK v3) backend (`4,798` precompiled Tegra X1 Maxwell shaders, `miss_sh=0`, zero runtime shader stutter!):
+>   - **Real Lossless Scaling Frame Generation (`lsfg-deko3d`, GPL-3.0-or-later)**: on-Switch shader compilation from the user's own `Lossless.dll` (`<=3.2.2` SPIR-V & `3.3.0+` DXBC) on an 8 MB-stack worker thread, Settings → Video → **`Lossless Scaling`** (`Off` / `30 -> 60` / `25 -> 50` / `20 -> 40`), wave-scheduled compute (`84 -> 41` barriers, `1.2 MiB` pyramid), async `PresentWorker`, and crisp post-copy FPS overlay (**60 FPS verified on Switch stock clock**).
+>   - **2.0× Audio Speed Fix**: Catmull-Rom 4-point `24 kHz → 48 kHz` AAudio resampler in `source/wod_aaudio.c` fixing fast/high-pitched music & SFX.
+>   - **Deko3D Fixes (PR #3)**: `NATIVE_WINDOW_TRANSFORM_FLIP_V` + swapchain crop fix, Video menu `fps_limit` support, and Moai/Shrine world-icon shader UBO metadata repair.
+>   - Retains `v1.0.3`'s **Boehm GC `GC_unmap()` `MAP_FIXED` crash fix**, **accurate sRGB brightness**, **small-ETC2 UI button fix**, **Switch combat-trained `-O3` + 2-Pass GCC 16.1.0 PGO**, **on-Switch auto `base.apk` builder**, and **crash-only Release logging** (`log=0`, `lsfg=0` by default).
 
 ---
 
@@ -74,7 +72,7 @@ This script automatically:
 
 ## 2. Nintendo Switch SD Card Directory Structure
 
-Download `megabonk_nx-v1.0.3.zip` (extract directly to `sdmc:/`) or both `megabonk_nx.nro` + `shaders.dkpack` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the extracted game files so your SD card looks like this:
+Download `megabonk_nx-v1.0.4.zip` (extract directly to `sdmc:/`) or both `megabonk_nx.nro` + `shaders.dkpack` from [Releases](https://github.com/BanhMi93P/megabonk-nx/releases), then copy the extracted game files so your SD card looks like this:
 
 ```text
 sdmc:/
@@ -91,6 +89,8 @@ sdmc:/
         │   └── bin/Data/...
         ├── obb/
         │   └── main.39.com.megabonk.nativeport.splittest.obb  <-- From v0.1.37 APK
+        ├── lsfg/
+        │   └── Lossless.dll      <-- Optional: user-supplied Lossless.dll (or sdmc:/config/lsfg/)
         ├── files/                <-- Local saves (auto-created)
         ├── cache/                <-- Temp cache (auto-created)
         ├── shader_cache/         <-- Shader cache dir (auto-created)
@@ -181,7 +181,7 @@ make BACKEND=deko3d PGO=use -j4
   - `logs/perf.log` (5-second CSV telemetry including `cpu_ms_avg`, `swap_ms_avg`, `gpua`, and live `clk_cpu/clk_gpu/clk_emc` MHz)
   - `logs/stall.log` (independent watchdog dump if a frame stalls `>= 8s`)
 - **SaltyNX / NX-FPS not showing FPS?** SaltyNX only hooks retail NVN games and cannot inject into static `deko3d` / `switch-mesa` `.nro` homebrew. Use the built-in FPS counter (`show_fps=1`, toggle with **`L + R + Minus`**).
-- **Upgrading from `v1.0`–`v1.0.2`?** Make sure you also copy **`shaders.dkpack`** next to `megabonk_nx.nro` in `sdmc:/switch/megabonk_nx/` (included in `megabonk_nx-v1.0.3.zip`).
+- **Upgrading from `v1.0`–`v1.0.2`?** Make sure you also copy **`shaders.dkpack`** next to `megabonk_nx.nro` in `sdmc:/switch/megabonk_nx/` (included in `megabonk_nx-v1.0.4.zip`).
 - **Save Data:** Preferences are stored in `sdmc:/switch/megabonk_nx/prefs.kv`, and game saves are stored in `sdmc:/switch/megabonk_nx/files/`.
 
 ---
