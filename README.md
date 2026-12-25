@@ -30,11 +30,11 @@ To play on your Nintendo Switch, you **must supply your own legally obtained And
 
 ### Web installer
 
-**[Open the web installer](https://banhmi93p.github.io/megabonk-nx/)** — available after GitHub Pages is enabled for this repository and the deployment workflow succeeds.
+**[Open the web installer](https://banhmi93p.github.io/megabonk-nx/)** — available after GitHub Pages is configured to publish `main` / `docs` and the site is deployed.
 
-The [browser installer](installer/) builds an SD card ZIP locally from your OpenBonk 0.1.45 runtime APK, full 0.1.37 data APK and official Megabonk NX v1.0.4 release ZIP. It verifies the OBB and release files; your game files stay on your computer. The installer supports English, Russian, Spanish, Portuguese, French and German.
+The browser installer builds an SD card ZIP locally from your OpenBonk 0.1.45 runtime APK, full 0.1.37 data APK and official Megabonk NX v1.0.4 release ZIP. It verifies the OBB and release files; your game files stay on your computer. The installer supports English, Russian, Spanish, Portuguese, French and German.
 
-To run it locally or configure GitHub Pages, see the [installer instructions](installer/README.md). Use a current desktop Chrome or Edge browser.
+To run it locally or configure GitHub Pages, see the [installer instructions](docs/README.md). Use a current desktop Chrome or Edge browser.
 
 ### Required APK Versions (Exact Match Required)
 This port combines the **latest bug-fix runtime binaries/assets** from **`OpenBonk 0.1.45.apk`** with the **game data OBB** bundled inside **`OpenBonk-v0.1.37-beta-full-apkvision.apk`**:
