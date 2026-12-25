@@ -5,11 +5,13 @@
 #include <switch.h>
 
 extern "C" {
+#include "../sd2_config.h"
 #include "../util.h"
 }
 
 namespace {
 constexpr unsigned CommandBytes = 256 * 1024;
+constexpr unsigned CommandHalfBytes = CommandBytes / 2;
 constexpr uint64_t MaxSourceGapNs = 50000000;
 
 struct Presentation {
@@ -18,7 +20,6 @@ struct Presentation {
     DkMemBlock commands{};
     DkCmdBuf cmd{};
     DkImage history[2]{};
-    DkImage intermediate{};
     DkImageRect rect{};
     DkFence finished{};
     bool submitted = false;
@@ -45,10 +46,10 @@ std::atomic<bool> enabledByLimit{true};
 std::atomic<bool> focused{true};
 std::atomic<bool> resetRequested{false};
 
-void startCommands()
+void startCommands(unsigned half = 0)
 {
     dkCmdBufClear(fg.cmd);
-    dkCmdBufAddMemory(fg.cmd, fg.commands, 0, CommandBytes);
+    dkCmdBufAddMemory(fg.cmd, fg.commands, half * CommandHalfBytes, CommandHalfBytes);
 }
 
 void syncImages()
@@ -110,7 +111,7 @@ bool initPresentation(DkDevice device, unsigned width, unsigned height, int mode
     dkImageLayoutInitialize(&layout, &imageMaker);
     unsigned imageAlignment = dkImageLayoutGetAlignment(&layout);
     unsigned stride = (dkImageLayoutGetSize(&layout) + imageAlignment - 1) & ~(imageAlignment - 1);
-    unsigned bytes = (stride * 3 + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1);
+    unsigned bytes = (stride * 2 + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1);
 
     DkMemBlockMaker memory;
     dkMemBlockMakerDefaults(&memory, device, bytes);
@@ -130,7 +131,6 @@ bool initPresentation(DkDevice device, unsigned width, unsigned height, int mode
 
     dkImageInitialize(&fg.history[0], &layout, fg.images, 0);
     dkImageInitialize(&fg.history[1], &layout, fg.images, stride);
-    dkImageInitialize(&fg.intermediate, &layout, fg.images, stride * 2);
     fg.rect = {0, 0, 0, width, height, 1};
     available.store(true, std::memory_order_relaxed);
     static char format[] = "[framegen] mode=%d enabled: %ux%u flow=%ux%u, %u KiB images, %lu KiB compute\n";
@@ -189,22 +189,35 @@ extern "C" int mb_framegen_limit(int fps)
 }
 
 extern "C" bool mb_framegen_present(DkQueue queue, DkSwapchain swapchain,
-                                    const DkImageView *slots, int sourceSlot)
+                                    const DkImage *images, const DkImageView *slots,
+                                    int slotCount, int sourceSlot, int baseSwapInterval)
 {
     int mode = mb_framegen_get_mode();
+    bool restoreInterval = false;
     if (mode != appliedMode) {
         if (fg.submitted) dkQueueWaitIdle(queue);
+        bool wasAvailable = available.load(std::memory_order_relaxed);
         releasePresentation();
         appliedMode = mode;
         if (mode != MB_FRAMEGEN_OFF && !initPresentation(renderDevice, renderWidth, renderHeight, mode)) {
             releasePresentation();
+            selectedMode.store(MB_FRAMEGEN_OFF, std::memory_order_relaxed);
+            appliedMode = MB_FRAMEGEN_OFF;
+            restoreInterval = wasAvailable;
             static char message[] = "[framegen] could not initialize selected mode; using native presentation\n";
             debugPrintf(message);
+        } else if (mode == MB_FRAMEGEN_OFF && wasAvailable) {
+            restoreInterval = true;
         }
     }
-    if (!available.load(std::memory_order_relaxed)) return false;
+    if (!available.load(std::memory_order_relaxed)) {
+        if (restoreInterval)
+            dkSwapchainSetSwapInterval(swapchain, (uint32_t)(baseSwapInterval > 0 ? baseSwapInterval : 0));
+        return false;
+    }
     if (!focused.load(std::memory_order_relaxed) || !enabledByLimit.load(std::memory_order_relaxed)) {
         resetHistory();
+        dkSwapchainSetSwapInterval(swapchain, (uint32_t)(baseSwapInterval > 0 ? baseSwapInterval : 0));
         return false;
     }
 
@@ -217,12 +230,16 @@ extern "C" bool mb_framegen_present(DkQueue queue, DkSwapchain swapchain,
     if (fg.submitted) {
         // The pipeline's descriptors, uniforms and command memory have one owner.
         if (dkFenceWait(&fg.finished, 5000000000LL) != DkResult_Success) {
-            available.store(false, std::memory_order_relaxed);
-            static char message[] = "[framegen] output fence timed out, returning to native presentation\n";
+            dkQueueWaitIdle(queue);
+            releasePresentation();
+            selectedMode.store(MB_FRAMEGEN_OFF, std::memory_order_relaxed);
+            appliedMode = MB_FRAMEGEN_OFF;
+            dkSwapchainSetSwapInterval(swapchain, (uint32_t)(baseSwapInterval > 0 ? baseSwapInterval : 0));
+            static char message[] = "[framegen] output fence timed out, released resources and returned to native presentation\n";
             debugPrintf(message);
             return false;
         }
-        if (fg.computeSubmitted) {
+        if (fg.computeSubmitted && sd2_config.log) {
             const FgTimingsUs timing = fg.pipeline.readLastTimings();
             fg.gpuUs += timing.total_gpu_us;
             fg.gpuSamples++;
@@ -231,42 +248,49 @@ extern "C" bool mb_framegen_present(DkQueue queue, DkSwapchain swapchain,
     }
 
     unsigned image = fg.nextImage;
+    if (sourceSlot < 0 || sourceSlot >= slotCount)
+        return false;
     DkImageView current;
     dkImageViewDefaults(&current, &fg.history[image]);
-    startCommands();
+    startCommands(0);
     syncImages();
     copyImage(slots[sourceSlot], current);
-    syncImages();
 
     // Unity can change the native window interval when it requests new geometry.
     // Each generated/real pair needs consecutive display refreshes.
     dkSwapchainSetSwapInterval(swapchain, 1);
     bool interpolate = fg.historyValid;
     if (interpolate) {
+        // Write Pass 5 directly into sourceSlot, present it, and only THEN
+        // acquire realSlot (deko3d forbids two simultaneously acquired slots).
         FgRunParams params;
         params.frameA = &fg.history[image ^ 1u];
         params.frameB = &fg.history[image];
-        params.frameOut = &fg.intermediate;
+        params.frameOut = &images[sourceSlot];
         params.hudStrength = 1.5f;
         params.preserveBrightEdges = true;
+        params.recordTimestamps = (sd2_config.log != 0);
         fg.pipeline.record(fg.cmd, params);
-        syncImages();
-
-        DkImageView generated;
-        dkImageViewDefaults(&generated, &fg.intermediate);
-        copyImage(generated, slots[sourceSlot]);
         syncImages();
         submit(queue);
         dkQueuePresentImage(queue, swapchain, sourceSlot);
         fg.generatedFrames++;
 
-        // Keep generated and real frames in separate compositor-owned slots.
         int realSlot = dkQueueAcquireImage(queue, swapchain);
-        copyImage(current, slots[realSlot]);
-        syncImages();
-        submit(queue);
-        dkQueueSignalFence(queue, &fg.finished, true);
-        dkQueuePresentImage(queue, swapchain, realSlot);
+        if (realSlot >= 0 && realSlot < slotCount) {
+            // Use the second half of fg.commands so we never overwrite the
+            // first command list while the GPU is still executing it.
+            startCommands(1);
+            copyImage(current, slots[realSlot]);
+            syncImages();
+            submit(queue);
+            dkQueueSignalFence(queue, &fg.finished, true);
+            dkQueuePresentImage(queue, swapchain, realSlot);
+        } else {
+            static char badSlotMsg[] = "[framegen] invalid swapchain slot returned by dkQueueAcquireImage\n";
+            debugPrintf(badSlotMsg);
+            dkQueueSignalFence(queue, &fg.finished, true);
+        }
     } else {
         submit(queue);
         dkQueueSignalFence(queue, &fg.finished, true);
@@ -278,6 +302,7 @@ extern "C" bool mb_framegen_present(DkQueue queue, DkSwapchain swapchain,
     fg.historyValid = true;
     fg.nextImage ^= 1u;
     fg.realFrames++;
-    recordStats(tick);
+    if (sd2_config.log)
+        recordStats(tick);
     return true;
 }

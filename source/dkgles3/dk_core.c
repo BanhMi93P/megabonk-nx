@@ -95,7 +95,7 @@ static uint32_t dk_pool_alloc_internal(DkSubPool *p, uint32_t size, uint32_t ali
     if (b->used) continue;
     uint32_t aligned = align_up32(b->offset, align);
     uint32_t pad = aligned - b->offset;
-    if (b->size < pad + size) continue;
+    if (b->size < pad || b->size - pad < size) continue;
     /* Split leading padding */
     if (pad > 0) {
       if (p->nblocks >= DK_MAX_ALLOC_BLOCKS) continue;
@@ -307,10 +307,18 @@ void dkgles_drain_all_deferred(void) {
   }
 }
 
+static inline int active_defer_slot(void) {
+  /* If no frame is currently recording, the slot index has already advanced
+   * after dk_eglSwapBuffers; attach frees to the last submitted frame slot. */
+  return g_dk.frame_active
+           ? g_dk.frame_slot
+           : (g_dk.frame_slot + DK_FB_COUNT - 1) % DK_FB_COUNT;
+}
+
 void dkgles_defer_img_free(uint8_t pool_idx, uint32_t offset) {
   if (offset == UINT32_MAX) return;
   if (!g_dk.initialized) { dkgles_img_free(pool_idx, offset); return; }
-  int slot = g_dk.frame_slot;
+  int slot = active_defer_slot();
   if (g_dk.deferred_cnt[slot] >= DK_MAX_DEFERRED_FREES) {
     dkgles_drain_all_deferred();
   }
@@ -323,7 +331,7 @@ void dkgles_defer_img_free(uint8_t pool_idx, uint32_t offset) {
 void dkgles_defer_data_free(uint8_t pool_idx, uint32_t offset) {
   if (offset == UINT32_MAX) return;
   if (!g_dk.initialized) { dkgles_data_free(pool_idx, offset); return; }
-  int slot = g_dk.frame_slot;
+  int slot = active_defer_slot();
   if (g_dk.deferred_cnt[slot] >= DK_MAX_DEFERRED_FREES) {
     dkgles_drain_all_deferred();
   }
@@ -654,7 +662,8 @@ int dkgles_init(void) {
   DkImageLayoutMaker ilm;
   dkImageLayoutMakerDefaults(&ilm, g_dk.device);
   ilm.type = DkImageType_2D;
-  ilm.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine;
+  ilm.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
+              DkImageFlags_Usage2DEngine | DkImageFlags_UsageLoadStore;
   ilm.format = DkImageFormat_RGBA8_Unorm;
   ilm.dimensions[0] = (uint32_t)g_dk.fb_w;
   ilm.dimensions[1] = (uint32_t)g_dk.fb_h;
@@ -885,7 +894,7 @@ DkStageAlloc dkgles_staging_alloc(uint32_t size, uint32_t align) {
   dkgles_ensure_frame();
   if (align == 0) align = 256;
   uint32_t off = align_up32(g_dk.staging_head, align);
-  if (off + size > DK_STAGING_SIZE) {
+  if (off > DK_STAGING_SIZE || size > DK_STAGING_SIZE - off) {
     dkgles_flush_midframe();
     off = 0;
     if (size > DK_STAGING_SIZE) {
@@ -928,7 +937,8 @@ EGLBoolean dk_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                   g_last_dk_err[0] ? g_last_dk_err : "(none)");
     }
   }
-  if (!mb_framegen_present(g_dk.queue, g_dk.swapchain, g_dk.sc_views, g_dk.sc_slot))
+  if (!mb_framegen_present(g_dk.queue, g_dk.swapchain, g_dk.sc_images, g_dk.sc_views,
+                           DK_FB_COUNT, g_dk.sc_slot, g_dk.swap_interval))
     dkQueuePresentImage(g_dk.queue, g_dk.swapchain, g_dk.sc_slot);
   dkQueueFlush(g_dk.queue);
 

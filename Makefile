@@ -47,20 +47,19 @@ CFLAGS  += -DLOAD_ADDRESS=0xC0000000
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 ASFLAGS  := -g $(ARCH)
 
-LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map) \
-            -Wl,--wrap,malloc -Wl,--wrap,calloc -Wl,--wrap,realloc \
-            -Wl,--wrap,memalign -Wl,--wrap,free
+LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 ifeq ($(BACKEND),mesa)
-  LDFLAGS += -Wl,--wrap,_mesa_unpack_etc2_format
+  LDFLAGS += -Wl,--wrap,malloc -Wl,--wrap,calloc -Wl,--wrap,realloc \
+             -Wl,--wrap,memalign -Wl,--wrap,free -Wl,--wrap,_mesa_unpack_etc2_format
 endif
 
 ifeq ($(PGO),gen)
-CFLAGS   += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -DMB_PGO_GEN=1
-CXXFLAGS += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -DMB_PGO_GEN=1
+CFLAGS   += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='$(CURDIR)/$(BUILD)' -DMB_PGO_GEN=1
+CXXFLAGS += -fprofile-generate -fprofile-dir=pgo_data -fprofile-prefix-path='$(CURDIR)/$(BUILD)' -DMB_PGO_GEN=1
 LDFLAGS  += -fprofile-generate -Wl,--wrap,fopen
 else ifeq ($(PGO),use)
-CFLAGS   += -fprofile-use -fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
-CXXFLAGS += -fprofile-use -fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-path='E:\!port\Megabonk\temp\build-$(BACKEND)' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
+CFLAGS   += -fprofile-use -fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-path='$(CURDIR)/$(BUILD)' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
+CXXFLAGS += -fprofile-use -fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-path='$(CURDIR)/$(BUILD)' -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch
 endif
 
 ifeq ($(BACKEND),deko3d)

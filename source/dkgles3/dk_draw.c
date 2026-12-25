@@ -844,9 +844,7 @@ static int prepare_draw(uint32_t client_vtx_hint) {
     if (!same) {
       dkCmdBufBindVtxAttribState(g_dk.cmdbuf, attribs, nbind);
       dkCmdBufBindVtxBufferState(g_dk.cmdbuf, bufs, nbind);
-      for (uint32_t s = 0; s < nbind; s++) {
-        dkCmdBufBindVtxBuffers(g_dk.cmdbuf, s, &exts[s], 1);
-      }
+      dkCmdBufBindVtxBuffers(g_dk.cmdbuf, 0, exts, nbind);
       g_dk.last_vtx_nbind = (int)nbind;
       memcpy(g_dk.last_vtx_attribs, attribs, nbind * sizeof(attribs[0]));
       memcpy(g_dk.last_vtx_bufs, bufs, nbind * sizeof(bufs[0]));
@@ -1003,7 +1001,9 @@ void dk_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLen
   const DkImageView *sv = (g_dk.cur_read_fbo == 0) ? &g_dk.sc_views[g_dk.sc_slot] : NULL;
   if (!sv && g_dk.cur_read_fbo < DK_MAX_FBOS && g_dk.fbos[g_dk.cur_read_fbo].used) {
     DkGlesFbo *f = &g_dk.fbos[g_dk.cur_read_fbo];
-    if (f->color_id[0] > 0 && !f->color_is_rbo[0] && g_dk.textures[f->color_id[0]].has_storage)
+    if (f->color_id[0] > 0 && !f->color_is_rbo[0] &&
+        f->color_id[0] < DK_MAX_TEXTURES && g_dk.textures[f->color_id[0]].used &&
+        g_dk.textures[f->color_id[0]].has_storage)
       sv = &g_dk.textures[f->color_id[0]].dk_view;
   }
   if (!sv) { memset(dst_cpu, 0, bytes); return; }

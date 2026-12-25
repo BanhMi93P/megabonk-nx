@@ -84,7 +84,22 @@ typedef struct {
   int32_t  n;
 } CpHandle;
 
+static CpHandle g_input_dev_obj = { .tag = CPJ_TAG, .kind = CPJ_INPUTDEVICE };
+static CpHandle g_vibrator_obj  = { .tag = CPJ_TAG, .kind = CPJ_VIBRATOR };
+static CpHandle g_vib_effects[8];
+static unsigned g_vib_effect_next;
+
 static CpHandle *cpj_new(int kind) {
+  if (kind == CPJ_INPUTDEVICE) return &g_input_dev_obj;
+  if (kind == CPJ_VIBRATOR)    return &g_vibrator_obj;
+  if (kind == CPJ_VIBEFFECT) {
+    unsigned idx = __atomic_fetch_add(&g_vib_effect_next, 1u, __ATOMIC_RELAXED) & 7u;
+    CpHandle *h = &g_vib_effects[idx];
+    memset(h, 0, sizeof *h);
+    h->tag = CPJ_TAG;
+    h->kind = CPJ_VIBEFFECT;
+    return h;
+  }
   CpHandle *h = calloc(1, sizeof *h);
   if (!h)
     return NULL;

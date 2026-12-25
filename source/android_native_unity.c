@@ -339,8 +339,10 @@ void android_native_feed_hid(void){
   for (int i = 0; i < n && tn < NX_MAX_TOUCH; i++) {
     float gx = ev[i].x;
     float gy = SH - ev[i].y;                         /* flip Y: top-left -> bottom-left */
-    if (gx < 0.0f) gx = 0.0f;  if (gx > SW - 1.0f) gx = SW - 1.0f;
-    if (gy < 0.0f) gy = 0.0f;  if (gy > SH - 1.0f) gy = SH - 1.0f;
+    if (gx < 0.0f) gx = 0.0f;
+    if (gx > SW - 1.0f) gx = SW - 1.0f;
+    if (gy < 0.0f) gy = 0.0f;
+    if (gy > SH - 1.0f) gy = SH - 1.0f;
     tin[tn].id = ev[i].id;                           /* raw id; densified in the hook   */
     tin[tn].x  = gx;
     tin[tn].y  = gy;

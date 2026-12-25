@@ -21,15 +21,15 @@ shared uint shB[10][18];
 
 const vec4 W = vec4(1.0, 0.45, 0.45, 0.35);
 
-float evalPatch(vec2 uv, vec2 shiftA, vec4 bC, vec4 bL, vec4 bR, vec4 bU, vec4 bD)
+float evalPatch(vec2 uv, vec2 shiftA, uint pC, uint pL, uint pR, uint pU, uint pD)
 {
     vec2 s = u.inv_size;
     float err = 0.0;
-    err += dot(abs(bC - texture(texA, uv + shiftA)), W);
-    err += dot(abs(bL - texture(texA, uv + shiftA + vec2(-s.x, 0.0))), W) * 0.75;
-    err += dot(abs(bR - texture(texA, uv + shiftA + vec2( s.x, 0.0))), W) * 0.75;
-    err += dot(abs(bU - texture(texA, uv + shiftA + vec2(0.0, -s.y))), W) * 0.75;
-    err += dot(abs(bD - texture(texA, uv + shiftA + vec2(0.0,  s.y))), W) * 0.75;
+    err += dot(abs(unpackUnorm4x8(pC) - texture(texA, uv + shiftA)), W);
+    err += dot(abs(unpackUnorm4x8(pL) - texture(texA, uv + shiftA + vec2(-s.x, 0.0))), W) * 0.75;
+    err += dot(abs(unpackUnorm4x8(pR) - texture(texA, uv + shiftA + vec2( s.x, 0.0))), W) * 0.75;
+    err += dot(abs(unpackUnorm4x8(pU) - texture(texA, uv + shiftA + vec2(0.0, -s.y))), W) * 0.75;
+    err += dot(abs(unpackUnorm4x8(pD) - texture(texA, uv + shiftA + vec2(0.0,  s.y))), W) * 0.75;
     return err * 0.25;
 }
 
@@ -46,7 +46,7 @@ void main()
         int sx = int(idx % 18u);
         int sy = int(idx / 18u);
         vec2 sampleUv = (vec2(groupOrigin + ivec2(sx - 1, sy - 1)) + 0.5) * u.inv_size;
-        shB[sy][sx] = packUnorm4x8(texture(texB, clamp(sampleUv, vec2(0.0), vec2(1.0))));
+        shB[sy][sx] = packUnorm4x8(texture(texB, sampleUv));
     }
     barrier();
 
@@ -58,45 +58,44 @@ void main()
 
     int cx = lid.x + 1;
     int cy = lid.y + 1;
-    vec4 bC = unpackUnorm4x8(shB[cy][cx]);
-    vec4 bL = unpackUnorm4x8(shB[cy][cx - 1]);
-    vec4 bR = unpackUnorm4x8(shB[cy][cx + 1]);
-    vec4 bU = unpackUnorm4x8(shB[cy - 1][cx]);
-    vec4 bD = unpackUnorm4x8(shB[cy + 1][cx]);
+    uint bC = shB[cy][cx];
+    uint bL = shB[cy][cx - 1];
+    uint bR = shB[cy][cx + 1];
+    uint bU = shB[cy - 1][cx];
+    uint bD = shB[cy + 1][cx];
 
     float zeroSad = evalPatch(uv, vec2(0.0), bC, bL, bR, bU, bD);
     vec2 bestMv = vec2(0.0);
     float bestCost = zeroSad;
 
-    // 5 coarse candidates (center + 4 neighbors at 2*inv_size step) without local-array spill
+    // 5 coarse candidates loaded lazily to lower Maxwell register pressure
     vec2 coarseStep = s * 2.0;
     vec2 c0 = texture(texFlowCoarse, uv).xy;
-    vec2 c1 = texture(texFlowCoarse, uv + vec2(-coarseStep.x, 0.0)).xy;
-    vec2 c2 = texture(texFlowCoarse, uv + vec2( coarseStep.x, 0.0)).xy;
-    vec2 c3 = texture(texFlowCoarse, uv + vec2(0.0, -coarseStep.y)).xy;
-    vec2 c4 = texture(texFlowCoarse, uv + vec2(0.0,  coarseStep.y)).xy;
-
     if (dot(c0, c0) >= 1e-10)
     {
         float cost = evalPatch(uv, -c0, bC, bL, bR, bU, bD) + u.zero_bias;
         if (cost < bestCost) { bestCost = cost; bestMv = c0; }
     }
-    if (dot(c1, c1) >= 1e-10 && dot(c1 - c0, c1 - c0) >= 1e-10)
+    vec2 c1 = texture(texFlowCoarse, uv + vec2(-coarseStep.x, 0.0)).xy;
+    if (dot(c1, c1) >= 1e-10 && dot(c1 - c0, c1 - c0) >= 1e-6)
     {
         float cost = evalPatch(uv, -c1, bC, bL, bR, bU, bD) + u.zero_bias;
         if (cost < bestCost) { bestCost = cost; bestMv = c1; }
     }
-    if (dot(c2, c2) >= 1e-10 && dot(c2 - c0, c2 - c0) >= 1e-10)
+    vec2 c2 = texture(texFlowCoarse, uv + vec2( coarseStep.x, 0.0)).xy;
+    if (dot(c2, c2) >= 1e-10 && dot(c2 - c0, c2 - c0) >= 1e-6)
     {
         float cost = evalPatch(uv, -c2, bC, bL, bR, bU, bD) + u.zero_bias;
         if (cost < bestCost) { bestCost = cost; bestMv = c2; }
     }
-    if (dot(c3, c3) >= 1e-10 && dot(c3 - c0, c3 - c0) >= 1e-10)
+    vec2 c3 = texture(texFlowCoarse, uv + vec2(0.0, -coarseStep.y)).xy;
+    if (dot(c3, c3) >= 1e-10 && dot(c3 - c0, c3 - c0) >= 1e-6)
     {
         float cost = evalPatch(uv, -c3, bC, bL, bR, bU, bD) + u.zero_bias;
         if (cost < bestCost) { bestCost = cost; bestMv = c3; }
     }
-    if (dot(c4, c4) >= 1e-10 && dot(c4 - c0, c4 - c0) >= 1e-10)
+    vec2 c4 = texture(texFlowCoarse, uv + vec2(0.0,  coarseStep.y)).xy;
+    if (dot(c4, c4) >= 1e-10 && dot(c4 - c0, c4 - c0) >= 1e-6)
     {
         float cost = evalPatch(uv, -c4, bC, bL, bR, bU, bD) + u.zero_bias;
         if (cost < bestCost) { bestCost = cost; bestMv = c4; }

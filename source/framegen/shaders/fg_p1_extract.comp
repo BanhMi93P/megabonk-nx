@@ -30,14 +30,20 @@ void main()
     vec2 uvBase = (vec2(gid) + 0.5) * u.inv_l0_size;
     vec2 q = u.inv_l0_size * 0.25;
 
-    vec3 cTL = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2(-q.x, -q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
-    vec3 cTR = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2( q.x, -q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
-    vec3 cBL = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2(-q.x,  q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
-    vec3 cBR = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2( q.x,  q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
+    vec3 rgbTL = texture(texFrame, u.crop_rect.xy + (uvBase + vec2(-q.x, -q.y)) * u.crop_rect.zw).rgb;
+    vec3 rgbTR = texture(texFrame, u.crop_rect.xy + (uvBase + vec2( q.x, -q.y)) * u.crop_rect.zw).rgb;
+    vec3 rgbBL = texture(texFrame, u.crop_rect.xy + (uvBase + vec2(-q.x,  q.y)) * u.crop_rect.zw).rgb;
+    vec3 rgbBR = texture(texFrame, u.crop_rect.xy + (uvBase + vec2( q.x,  q.y)) * u.crop_rect.zw).rgb;
 
-    vec3 avg = 0.25 * (cTL + cTR + cBL + cBR);
-    float gx = abs((cTR.x + cBR.x) - (cTL.x + cBL.x)) * 0.5;
-    float gy = abs((cBL.x + cBR.x) - (cTL.x + cTR.x)) * 0.5;
+    const vec3 lumaW = vec3(0.299, 0.587, 0.114);
+    float yTL = dot(rgbTL, lumaW);
+    float yTR = dot(rgbTR, lumaW);
+    float yBL = dot(rgbBL, lumaW);
+    float yBR = dot(rgbBR, lumaW);
+
+    vec3 avg = rgbToYCbCr(0.25 * (rgbTL + rgbTR + rgbBL + rgbBR));
+    float gx = abs((yTR + yBR) - (yTL + yBL)) * 0.5;
+    float gy = abs((yBL + yBR) - (yTL + yTR)) * 0.5;
     float grad = clamp((gx + gy) * 2.0, 0.0, 1.0);
 
     imageStore(imgL0, gid, vec4(avg, grad));

@@ -11,7 +11,7 @@
 #include "dk_gl_types.h"
 #include "dk_api.h"
 
-#define DK_FB_COUNT          2
+#define DK_FB_COUNT          3
 #define DK_FB_W              1280
 #define DK_FB_H              720
 
@@ -181,6 +181,7 @@ typedef struct {
   uint32_t  gpu_off;
   uint32_t  gpu_cap;
   uint32_t  update_count;
+  uint64_t  last_update_frame;
   DkGpuAddr stage_gpu;
   uint64_t  stage_frame;
   uint32_t  stage_gen;

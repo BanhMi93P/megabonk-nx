@@ -69,11 +69,12 @@ unsigned cp_gpua_peak_mb(void) {
   return g_dk_gpua_peak_mb;
 }
 
-void *__wrap_malloc(size_t size)                  { return __real_malloc(size); }
-void *__wrap_calloc(size_t n, size_t sz)          { return __real_calloc(n, sz); }
-void *__wrap_realloc(void *p, size_t size)        { return __real_realloc(p, size); }
-void *__wrap_memalign(size_t align, size_t size)  { return __real_memalign(align ? align : 8, size); }
-void  __wrap_free(void *p)                        { if (p) __real_free(p); }
+/* On deko3d, Makefile drops --wrap for heap entry points so all normal
+ * malloc/calloc/realloc/memalign/free calls hit newlib directly. Only the
+ * rare explicit __real_* call sites in imports.c and libc_shim.c resolve here. */
+void *__real_malloc(size_t size)                 { return malloc(size); }
+void *__real_memalign(size_t align, size_t size) { return memalign(align, size); }
+void  __real_free(void *p)                       { free(p); }
 
 #else /* !MB_BACKEND_DEKO3D */
 

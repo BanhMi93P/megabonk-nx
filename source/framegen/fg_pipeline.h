@@ -36,6 +36,7 @@ struct FgRunParams
     bool forceRebuildBothPyramids = false;
     bool advanceHistory = true;
     bool preserveBrightEdges = false;
+    bool recordTimestamps = false;
 };
 
 class FgPipeline

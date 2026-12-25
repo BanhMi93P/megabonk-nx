@@ -208,9 +208,7 @@ static void disable_gc(void) {
 }
 
 static uint64_t now_ns(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+  return armTicksToNs(armGetSystemTick());
 }
 
 static void perf_log_write(const char *line) {
@@ -319,10 +317,10 @@ int cp_boot_and_run(void) {
   while (appletMainLoop() && !jni_quit_requested) {
     uint64_t frame_start = now_ns();
 
-    /* Apply the Video menu's saved limit even without Android frame scheduling. */
+    /* Apply the Video menu's saved limit without stalling on SD every second. */
     if (frame_start >= next_fps_update) {
       frame_limit = game_frame_limit(game_settings_path, frame_limit);
-      next_fps_update = frame_start + 1000000000ull;
+      next_fps_update = frame_start + 5000000000ull;
     }
 
     diag_frame((int)frame_no);

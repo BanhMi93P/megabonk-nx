@@ -65,20 +65,33 @@ static void load_framegen_override(const char *root) {
 }
 
 int sd2_config_save_framegen(const char *root, int mode) {
-  char path[600], temporary[600];
+  char path[600], temporary[600], backup[600];
   if (mode < 0 || mode > 2 ||
       snprintf(path, sizeof path, "%s/framegen.mode", root) >= (int)sizeof path ||
-      snprintf(temporary, sizeof temporary, "%s/framegen.mode.tmp", root) >= (int)sizeof temporary)
+      snprintf(temporary, sizeof temporary, "%s/framegen.mode.tmp", root) >= (int)sizeof temporary ||
+      snprintf(backup, sizeof backup, "%s/framegen.mode.bak", root) >= (int)sizeof backup)
     return -1;
 
   FILE *file = fopen(temporary, "w");
   if (!file) return -1;
   int written = fprintf(file, "%d\n", mode);
   int closed = fclose(file);
-  if (written < 0 || closed != 0) return -1;
+  if (written < 0 || closed != 0) {
+    remove(temporary);
+    return -1;
+  }
   if (rename(temporary, path) == 0) return 0;
-  if (errno == EEXIST && remove(path) == 0)
-    return rename(temporary, path);
+  if (errno == EEXIST) {
+    remove(backup);
+    if (rename(path, backup) == 0) {
+      if (rename(temporary, path) == 0) {
+        remove(backup);
+        return 0;
+      }
+      rename(backup, path);
+    }
+  }
+  remove(temporary);
   return -1;
 }
 

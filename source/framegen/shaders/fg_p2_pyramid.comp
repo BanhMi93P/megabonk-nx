@@ -27,7 +27,7 @@ void main()
 
     // Hardware bilinear at 2x2 center in L0 produces L1 directly
     vec2 uvL0 = (vec2(gid) * 2.0 + 1.0) * u.inv_l0_size;
-    vec4 v1 = texture(texL0, clamp(uvL0, vec2(0.0), vec2(1.0)));
+    vec4 v1 = texture(texL0, uvL0);
 
     if (gid.x < u.l1_size.x && gid.y < u.l1_size.y)
         imageStore(imgL1, gid, v1);

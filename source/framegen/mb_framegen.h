@@ -26,7 +26,8 @@ int mb_framegen_limit(int fps);
 /* The graphics submission must precede this call on the same queue.
  * Returns true if this call took ownership of presenting the source slot. */
 bool mb_framegen_present(DkQueue queue, DkSwapchain swapchain,
-                         const DkImageView *slots, int source_slot);
+                         const DkImage *images, const DkImageView *slots,
+                         int slot_count, int source_slot, int base_swap_interval);
 
 #ifdef __cplusplus
 }

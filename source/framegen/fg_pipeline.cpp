@@ -220,11 +220,20 @@ void FgPipeline::destroy()
     if (m_uncachedMem) { dkMemBlockDestroy(m_uncachedMem); m_uncachedMem = nullptr; }
     if (m_dataMem)     { dkMemBlockDestroy(m_dataMem); m_dataMem = nullptr; }
     if (m_codeMem)     { dkMemBlockDestroy(m_codeMem); m_codeMem = nullptr; }
+    m_imgDescs = nullptr;
+    m_sampDescs = nullptr;
+    m_uboCpuBase = nullptr;
+    m_tsCpu = nullptr;
+    m_sceneCutCpu = nullptr;
+    m_dstW = m_dstH = 0;
+    m_l0W = m_l0H = 0;
     m_device = nullptr;
 }
 
 bool FgPipeline::resize(uint32_t dstW, uint32_t dstH)
 {
+    if (dstW == 0 || dstH == 0)
+        return false;
     if (dstW == m_dstW && dstH == m_dstH && m_imageMem)
         return true;
     destroyResolutionResources();
@@ -411,9 +420,17 @@ void FgPipeline::record(DkCmdBuf cmdbuf, FgRunParams const& p)
     writeUbo(UboSlotFilter,   &uFilt,   sizeof(uFilt));
     writeUbo(UboSlotWarp,     &uWarp,   sizeof(uWarp));
 
-    // Invalidate Descriptors + Image + L2 so foreign/updated buffers & descriptors are coherent
+    // Hoist scene-cut counter reset before the full barrier to remove an extra
+    // mid-pipeline barrier before Pass 4.
+    if (p.vizMode != 1)
+    {
+        const SceneCutData zeros = { 0u, 0u };
+        dkCmdBufPushData(cmdbuf, m_sceneCutGpu, &zeros, sizeof(zeros));
+    }
+
+    // Invalidate Descriptors + Image + L2 + Shader so foreign/updated buffers, UBOs & descriptors are coherent
     dkCmdBufBarrier(cmdbuf, DkBarrier_Full,
-        DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+        DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader);
 
     dkCmdBufBindImageDescriptorSet(cmdbuf, m_imgDescsGpu, MaxImgDescs);
     dkCmdBufBindSamplerDescriptorSet(cmdbuf, m_sampDescsGpu, MaxSampDescs);
@@ -446,7 +463,7 @@ void FgPipeline::record(DkCmdBuf cmdbuf, FgRunParams const& p)
     }
 
     auto buildPyramidFor = [&](uint32_t srcFrameDesc, uint32_t dstPyrIdx, uint32_t uboExtractSlot, bool recordTs) {
-        if (recordTs)
+        if (recordTs && p.recordTimestamps)
             dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 0 * sizeof(GpuTimestamp));
 
         // Pass 1: Feature Extract -> L0
@@ -462,7 +479,7 @@ void FgPipeline::record(DkCmdBuf cmdbuf, FgRunParams const& p)
         }
 
         dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
-        if (recordTs)
+        if (recordTs && p.recordTimestamps)
             dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 1 * sizeof(GpuTimestamp));
 
         // Pass 2: Fused Pyramid L1 -> L2 -> L3
@@ -482,7 +499,7 @@ void FgPipeline::record(DkCmdBuf cmdbuf, FgRunParams const& p)
         }
 
         dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
-        if (recordTs)
+        if (recordTs && p.recordTimestamps)
             dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 2 * sizeof(GpuTimestamp));
     };
 
@@ -536,14 +553,11 @@ void FgPipeline::record(DkCmdBuf cmdbuf, FgRunParams const& p)
             dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
         }
     }
-    dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 3 * sizeof(GpuTimestamp));
+    if (p.recordTimestamps)
+        dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 3 * sizeof(GpuTimestamp));
 
     // Pass 4: Bilateral Filter + HUD Mask + Occlusion + SceneCut SSBO
     {
-        const SceneCutData zeros = { 0u, 0u };
-        dkCmdBufPushData(cmdbuf, m_sceneCutGpu, &zeros, sizeof(zeros));
-        dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Shader);
-
         DkShader const* sh = &m_shFilter;
         dkCmdBufBindShaders(cmdbuf, DkStageFlag_Compute, &sh, 1);
         bindUbo(UboSlotFilter);
@@ -561,12 +575,14 @@ void FgPipeline::record(DkCmdBuf cmdbuf, FgRunParams const& p)
         dkCmdBufBindImages(cmdbuf, DkStage_Compute, 0, imgs, 2);
         dkCmdBufDispatchCompute(cmdbuf, divCeil(m_l0W, 16), divCeil(m_l0H, 8), 1);
     }
-    dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
-    dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 4 * sizeof(GpuTimestamp));
+    dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+    if (p.recordTimestamps)
+        dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 4 * sizeof(GpuTimestamp));
 
     // Pass 5: Bidirectional Warp + Adaptive Blend -> Frame M
     recordWarp();
-    dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 5 * sizeof(GpuTimestamp));
+    if (p.recordTimestamps)
+        dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, m_tsGpu + 5 * sizeof(GpuTimestamp));
 
     if (p.advanceHistory)
     {
@@ -578,9 +594,10 @@ void FgPipeline::record(DkCmdBuf cmdbuf, FgRunParams const& p)
         tmp = m_hudPrevIdx;
         m_hudPrevIdx = m_hudCurrIdx;
         m_hudCurrIdx = tmp;
+
+        m_hasPrevPyramid = true;
+        m_hasPrevHud = true;
     }
-    m_hasPrevPyramid = p.advanceHistory;
-    m_hasPrevHud = p.advanceHistory;
 }
 
 FgTimingsUs FgPipeline::readLastTimings() const

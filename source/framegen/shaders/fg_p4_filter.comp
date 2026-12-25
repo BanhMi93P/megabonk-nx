@@ -25,17 +25,13 @@ layout(std430, binding = 0) buffer SceneCutBuf
 } g_sceneCut;
 
 shared uint shGroupSad;
-shared uint shGroupCnt;
 
 void main()
 {
     ivec2 lid = ivec2(gl_LocalInvocationID.xy);
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     if (lid.x == 0 && lid.y == 0)
-    {
         shGroupSad = 0u;
-        shGroupCnt = 0u;
-    }
     barrier();
 
     if (gid.x < u.l0_size.x && gid.y < u.l0_size.y)
@@ -48,7 +44,7 @@ void main()
 
         vec2 mvSum = fC.xy / (1.0 + fC.z * 10.0);
         float wSum = 1.0 / (1.0 + fC.z * 10.0);
-        float maxNbrMv = length(fC.xy);
+        float maxNbrMvSq = dot(fC.xy, fC.xy);
 
         const ivec2 crossOffsets[4] = ivec2[4](
             ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1)
@@ -60,17 +56,18 @@ void main()
             vec4 cN = texture(texL0B, nuv);
 
             float lumaDiff = abs(cC.x - cN.x);
-            float w = exp(-lumaDiff * 14.0) / (1.0 + fN.z * 10.0);
+            float w = exp2(-lumaDiff * 20.19773) / (1.0 + fN.z * 10.0);
             mvSum += fN.xy * w;
             wSum += w;
-            maxNbrMv = max(maxNbrMv, length(fN.xy));
+            maxNbrMvSq = max(maxNbrMvSq, dot(fN.xy, fN.xy));
         }
 
         // Also check slightly wider 2-texel ring so HUD inside moving background triggers reliably
-        maxNbrMv = max(maxNbrMv, length(texture(texFlowL0, uv + vec2(-2.0 * s.x, 0.0)).xy));
-        maxNbrMv = max(maxNbrMv, length(texture(texFlowL0, uv + vec2( 2.0 * s.x, 0.0)).xy));
-        maxNbrMv = max(maxNbrMv, length(texture(texFlowL0, uv + vec2(0.0, -2.0 * s.y)).xy));
-        maxNbrMv = max(maxNbrMv, length(texture(texFlowL0, uv + vec2(0.0,  2.0 * s.y)).xy));
+        vec2 mL2 = texture(texFlowL0, uv + vec2(-2.0 * s.x, 0.0)).xy;
+        vec2 mR2 = texture(texFlowL0, uv + vec2( 2.0 * s.x, 0.0)).xy;
+        vec2 mU2 = texture(texFlowL0, uv + vec2(0.0, -2.0 * s.y)).xy;
+        vec2 mD2 = texture(texFlowL0, uv + vec2(0.0,  2.0 * s.y)).xy;
+        maxNbrMvSq = max(maxNbrMvSq, max(max(dot(mL2, mL2), dot(mR2, mR2)), max(dot(mU2, mU2), dot(mD2, mD2))));
 
         vec2 mvClean = (wSum > 1e-5) ? (mvSum / wSum) : fC.xy;
 
@@ -81,7 +78,7 @@ void main()
         float grad = cC.w;
 
         bool isStaticEdge = (zeroSad < (0.045 / max(u.hud_sensitivity, 0.25))) && (grad > 0.07);
-        bool hasSurroundingMotion = (maxNbrMv > 0.0035);
+        bool hasSurroundingMotion = (maxNbrMvSq > 1.225e-5); // 0.0035^2
 
         float nextHist = prevHist;
         if (isStaticEdge && hasSurroundingMotion)
@@ -90,7 +87,7 @@ void main()
             nextHist = max(0.0, prevHist - 0.10);
 
         float hudW = smoothstep(0.20, 0.70, nextHist);
-        if (isStaticEdge && length(mvClean) < 0.002)
+        if (isStaticEdge && dot(mvClean, mvClean) < 4e-6) // 0.002^2
             hudW = max(hudW, 0.90);
 
         float occ = clamp((fC.z - 0.028) * 9.0, 0.0, 1.0);
@@ -99,16 +96,21 @@ void main()
         imageStore(imgHudHistOut, gid, vec4(nextHist, 0.0, 0.0, 1.0));
 
         if ((gid.x & 1) == 0 && (gid.y & 1) == 0)
-        {
             atomicAdd(shGroupSad, uint(clamp(zeroSad * 255.0, 0.0, 255.0)));
-            atomicAdd(shGroupCnt, 1u);
-        }
     }
 
     barrier();
-    if (lid.x == 0 && lid.y == 0 && shGroupCnt > 0u)
+    if (lid.x == 0 && lid.y == 0)
     {
-        atomicAdd(g_sceneCut.sum_sad_q8, shGroupSad);
-        atomicAdd(g_sceneCut.sample_count, shGroupCnt);
+        int gx0 = int(gl_WorkGroupID.x) * 16;
+        int gy0 = int(gl_WorkGroupID.y) * 8;
+        int vw = clamp(u.l0_size.x - gx0, 0, 16);
+        int vh = clamp(u.l0_size.y - gy0, 0, 8);
+        uint cnt = uint(((vw + 1) >> 1) * ((vh + 1) >> 1));
+        if (cnt > 0u)
+        {
+            atomicAdd(g_sceneCut.sum_sad_q8, shGroupSad);
+            atomicAdd(g_sceneCut.sample_count, cnt);
+        }
     }
 }

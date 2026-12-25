@@ -84,8 +84,11 @@ static bool is_active(void *game_object) {
 
 static bool key_equals(void *row, const char *expected) {
   void *key = read_field(row, ui.setting_key);
-  if (!key || (size_t)api.string_length(key) != strlen(expected)) return false;
+  if (!key) return false;
+  int32_t len = api.string_length(key);
+  if (len < 0 || (size_t)len != strlen(expected)) return false;
   const uint16_t *chars = api.string_chars(key);
+  if (!chars) return len == 0;
   while (*expected && *chars == (unsigned char)*expected) {
     ++chars;
     ++expected;

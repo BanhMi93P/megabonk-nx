@@ -184,9 +184,27 @@ static long futex_impl(volatile int32_t *uaddr, int op, int val, const struct ti
     if (MB_UNLIKELY(*uaddr != val)) {
       errno = EAGAIN; ret = -1;
     } else if (MB_LIKELY(to != NULL)) {
-      const u64 ns = (u64)to->tv_sec * 1000000000ULL + (u64)to->tv_nsec;
-      if (MB_UNLIKELY(R_FAILED(condvarWaitTimeout(&futex_cond[h], &futex_lock[h], ns)))) {
-        errno = ETIMEDOUT; ret = -1;
+      u64 ns = 0;
+      if (MB_UNLIKELY(to->tv_sec < 0 || to->tv_nsec < 0 || to->tv_nsec >= 1000000000L)) {
+        errno = EINVAL; ret = -1;
+      } else if (cmd == FUTEX_WAIT_BITSET) {
+        struct timespec now;
+        clock_gettime((op & 256) ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
+        int64_t ds = (int64_t)to->tv_sec - (int64_t)now.tv_sec;
+        int64_t dn = (int64_t)to->tv_nsec - (int64_t)now.tv_nsec;
+        if (ds < 0 || (ds == 0 && dn <= 0)) {
+          errno = ETIMEDOUT; ret = -1;
+        } else {
+          ns = (u64)ds * 1000000000ULL + (u64)dn;
+          if (MB_UNLIKELY(R_FAILED(condvarWaitTimeout(&futex_cond[h], &futex_lock[h], ns)))) {
+            errno = ETIMEDOUT; ret = -1;
+          }
+        }
+      } else {
+        ns = (u64)to->tv_sec * 1000000000ULL + (u64)to->tv_nsec;
+        if (MB_UNLIKELY(R_FAILED(condvarWaitTimeout(&futex_cond[h], &futex_lock[h], ns)))) {
+          errno = ETIMEDOUT; ret = -1;
+        }
       }
     } else {
       diag_futex_spin(uaddr); // beacon: alive-but-spinning if value never flips
@@ -212,6 +230,7 @@ struct nx_iovec { void *iov_base; size_t iov_len; };
  * self process_vm_readv can copy safely instead of risking a fault. */
 static int nx_addr_readable(uintptr_t addr, size_t len) {
   uintptr_t a = addr, end = addr + len;
+  if (end < a) return 0;
   while (a < end) {
     MemoryInfo mi; u32 pi;
     if (R_FAILED(svcQueryMemory(&mi, &pi, a))) return 0;
@@ -2296,9 +2315,8 @@ void *mmap_fake(void *addr, size_t length, int prot, int flags, int fd, long off
    * RAM. For global-metadata.dat that nulls out System.Object (Class::Init NULL).
    * Hand any short-reserved file map to newlib, which backs the whole length. */
   if (p && !(flags & BIONIC_MAP_ANONYMOUS) && fd >= 0 && reserved < length) {
-    mutexLock(&g_mmap_lock);
+    /* mmap_arena_free acquires g_mmap_lock internally (non-recursive). */
     mmap_arena_free(p, length);
-    mutexUnlock(&g_mmap_lock);
     if (TRACE_MMAP) debugPrintf("[mmap] file fd=%d len=%zu: arena tail-overflow (reserved=%zu) -> newlib\n",
                 fd, length, reserved);
     p = NULL;
@@ -2547,7 +2565,8 @@ FILE *fopen_fake(const char *path, const char *mode) {
   const char *synth = synthetic_proc(path);
   if (synth) {
     size_t n = strlen(synth);
-    return fmemopen((void *)strdup(synth), n ? n : 1, "r");
+    /* synthetic_proc() returns static string literals; avoid leaking strdup(). */
+    return fmemopen((void *)synth, n ? n : 1, "r");
   }
   const int writing = strpbrk(mode, "wa+") != NULL;
   FILE *f = fopen(path, mode);

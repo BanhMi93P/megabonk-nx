@@ -58,13 +58,9 @@ void main()
         return;
     }
 
-    // Scene cut check computed directly on GPU without CPU roundtrip
-    bool sceneCut = false;
-    if (g_sceneCut.sample_count > 0u)
-    {
-        float meanSad = float(g_sceneCut.sum_sad_q8) / (float(g_sceneCut.sample_count) * 255.0);
-        sceneCut = (meanSad > 0.28);
-    }
+    // Scene cut check computed directly on GPU without CPU roundtrip or float division
+    bool sceneCut = (g_sceneCut.sample_count > 0u) &&
+                    (g_sceneCut.sum_sad_q8 > g_sceneCut.sample_count * 71u);
 
     if (u.viz_mode == 0u && sceneCut)
     {
@@ -108,16 +104,17 @@ void main()
 
     if (u.preserve_bright_edges != 0u)
     {
-        vec4 rawA = texture(texFrameA, u.crop_A.xy + uv * u.crop_A.zw);
-        vec4 rawB = texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw);
-        vec3 bright = max(max(colA.rgb, colB.rgb), max(rawA.rgb, rawB.rgb));
-        vec3 dark = min(min(colA.rgb, colB.rgb), min(rawA.rgb, rawB.rgb));
+        bool stationary = (mvEff.x == 0.0 && mvEff.y == 0.0);
+        vec3 rawA = stationary ? colA.rgb : texture(texFrameA, u.crop_A.xy + uv * u.crop_A.zw).rgb;
+        vec3 rawB = stationary ? colB.rgb : texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw).rgb;
+        vec3 bright = max(max(colA.rgb, colB.rgb), max(rawA, rawB));
+        vec3 dark = min(min(colA.rgb, colB.rgb), min(rawA, rawB));
         // Keep white icon and text edges in the current frame at their original positions.
         // Check the warped samples too so an edge cannot leave a displaced duplicate.
         if (min(bright.r, min(bright.g, bright.b)) > 0.62 &&
             dot(bright - dark, vec3(0.299, 0.587, 0.114)) > 0.18)
         {
-            imageStore(imgOut, gid, storeFormat(rawB));
+            imageStore(imgOut, gid, storeFormat(vec4(rawB, 1.0)));
             return;
         }
     }
@@ -126,7 +123,6 @@ void main()
     float ghostSuppress = smoothstep(0.08, 0.28, diff) * (0.4 + 0.6 * occ);
     float w = mix(u.blend_t, 1.0, ghostSuppress * 0.65);
 
-    vec4 outCol = mix(colA, colB, w);
-    outCol.a = 1.0;
+    vec4 outCol = vec4(mix(colA.rgb, colB.rgb, w), 1.0);
     imageStore(imgOut, gid, storeFormat(outCol));
 }

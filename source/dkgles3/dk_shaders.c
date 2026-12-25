@@ -212,7 +212,7 @@ void dkgles_load_shader_pack(void) {
   g_dk.pack_version = (int)hdr.version;
   if (g_dk.pack_fp) fclose_fake((FILE *)g_dk.pack_fp);
   g_dk.pack_fp = f;
-  setvbuf(f, NULL, _IONBF, 0);
+  setvbuf(f, NULL, _IOFBF, 16 * 1024);
 
   if (g_dk.pack_entries) {
     for (int i = 0; i < g_dk.num_pack; i++) {

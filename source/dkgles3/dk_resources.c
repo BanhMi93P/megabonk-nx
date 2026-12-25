@@ -381,8 +381,12 @@ static DkGlesBuffer *get_buf_for_target(GLenum target) {
 
 DkGpuAddr dkgles_get_buffer_gpu(DkGlesBuffer *b) {
   if (!b || !b->used || b->size == 0 || !b->cpu_shadow) return 0;
-  /* Dynamic buffer fast path: stream directly into staging ring (zero barrier!) */
-  if (b->update_count >= 2 && b->size <= 512u * 1024u) {
+  /* Dynamic buffer fast path: stream directly into staging ring (zero barrier!)
+   * only while actively updated so static meshes uploaded twice at load time
+   * settle into the GPU pool instead of re-copying every frame forever. */
+  if (b->update_count >= 2 && b->size <= 512u * 1024u &&
+      g_dk.frame_count >= b->last_update_frame &&
+      (g_dk.frame_count - b->last_update_frame) <= 16u) {
     if (!b->dirty && b->stage_gpu &&
         b->stage_frame == g_dk.frame_count &&
         b->stage_gen == g_dk.flush_gen) {
@@ -405,12 +409,14 @@ DkGpuAddr dkgles_get_buffer_gpu(DkGlesBuffer *b) {
   /* Static / large buffer path */
   if (b->dirty || b->gpu_off == UINT32_MAX || b->gpu_cap < b->size) {
     uint64_t bt0 = armGetSystemTick();
+    int addr_changed = 0;
     if (b->gpu_off == UINT32_MAX || b->gpu_cap < b->size) {
       if (b->gpu_off != UINT32_MAX) dkgles_defer_data_free(b->gpu_pool, b->gpu_off);
       uint32_t cap = align_up32(b->size, 256);
       b->gpu_pool = 0;
       b->gpu_off = dkgles_data_alloc(cap, 256, &b->gpu_pool);
       b->gpu_cap = (b->gpu_off != UINT32_MAX) ? cap : 0;
+      addr_changed = 1;
     }
     if (b->gpu_off == UINT32_MAX) { g_dk.perf_buf_ticks += armGetSystemTick() - bt0; return 0; }
     DkStageAlloc st = dkgles_staging_alloc(b->size, 256);
@@ -428,10 +434,12 @@ DkGpuAddr dkgles_get_buffer_gpu(DkGlesBuffer *b) {
              b->cpu_shadow, b->size);
       g_dk.xfer_dirty |= DK_XFER_BUF;
     }
-    memset(g_dk.bound_vs_ubos, 0, sizeof(g_dk.bound_vs_ubos));
-    memset(g_dk.bound_vs_ubo_sz, 0, sizeof(g_dk.bound_vs_ubo_sz));
-    memset(g_dk.bound_fs_ubos, 0, sizeof(g_dk.bound_fs_ubos));
-    memset(g_dk.bound_fs_ubo_sz, 0, sizeof(g_dk.bound_fs_ubo_sz));
+    if (addr_changed) {
+      memset(g_dk.bound_vs_ubos, 0, sizeof(g_dk.bound_vs_ubos));
+      memset(g_dk.bound_vs_ubo_sz, 0, sizeof(g_dk.bound_vs_ubo_sz));
+      memset(g_dk.bound_fs_ubos, 0, sizeof(g_dk.bound_fs_ubos));
+      memset(g_dk.bound_fs_ubo_sz, 0, sizeof(g_dk.bound_fs_ubo_sz));
+    }
     b->dirty = 0;
     g_dk.perf_buf_ticks += armGetSystemTick() - bt0;
   }
@@ -547,23 +555,26 @@ void dk_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum us
   if (data && sz > 0) memcpy(b->cpu_shadow, data, sz);
   b->dirty = 1;
   b->update_count++;
+  b->last_update_frame = g_dk.frame_count;
   b->stage_gpu = 0;
 }
 
 void dk_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) {
   DkGlesBuffer *b = get_buf_for_target(target);
   if (!b || !b->cpu_shadow || !data || offset < 0 || size <= 0) return;
-  if ((uint32_t)(offset + size) <= b->size) {
+  if ((uint64_t)offset <= b->size && (uint64_t)size <= b->size - (uint64_t)offset) {
     memcpy(b->cpu_shadow + offset, data, (size_t)size);
     b->dirty = 1;
     b->update_count++;
+    b->last_update_frame = g_dk.frame_count;
     b->stage_gpu = 0;
   }
 }
 
 void *dk_glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {
   DkGlesBuffer *b = get_buf_for_target(target);
-  if (!b || !b->cpu_shadow || offset < 0 || length <= 0 || (uint32_t)(offset + length) > b->size)
+  if (!b || !b->cpu_shadow || offset < 0 || length <= 0 ||
+      (uint64_t)offset > b->size || (uint64_t)length > b->size - (uint64_t)offset)
     return NULL;
   b->mapped = 1;
   b->map_off = (uint32_t)offset;
@@ -575,7 +586,7 @@ void *dk_glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLb
 void dk_glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) {
   (void)offset; (void)length;
   DkGlesBuffer *b = get_buf_for_target(target);
-  if (b) { b->dirty = 1; b->update_count++; b->stage_gpu = 0; }
+  if (b) { b->dirty = 1; b->update_count++; b->last_update_frame = g_dk.frame_count; b->stage_gpu = 0; }
 }
 
 GLboolean dk_glUnmapBuffer(GLenum target) {
@@ -584,6 +595,7 @@ GLboolean dk_glUnmapBuffer(GLenum target) {
   b->mapped = 0;
   b->dirty = 1;
   b->update_count++;
+  b->last_update_frame = g_dk.frame_count;
   b->stage_gpu = 0;
   return GL_TRUE;
 }
@@ -591,11 +603,13 @@ GLboolean dk_glUnmapBuffer(GLenum target) {
 void dk_glCopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr sz) {
   DkGlesBuffer *src = get_buf_for_target(rt);
   DkGlesBuffer *dst = get_buf_for_target(wt);
-  if (!src || !dst || !src->cpu_shadow || !dst->cpu_shadow || sz <= 0) return;
-  if ((uint32_t)(ro + sz) <= src->size && (uint32_t)(wo + sz) <= dst->size) {
+  if (!src || !dst || !src->cpu_shadow || !dst->cpu_shadow || ro < 0 || wo < 0 || sz <= 0) return;
+  if ((uint64_t)ro <= src->size && (uint64_t)sz <= src->size - (uint64_t)ro &&
+      (uint64_t)wo <= dst->size && (uint64_t)sz <= dst->size - (uint64_t)wo) {
     memcpy(dst->cpu_shadow + wo, src->cpu_shadow + ro, (size_t)sz);
     dst->dirty = 1;
     dst->update_count++;
+    dst->last_update_frame = g_dk.frame_count;
     dst->stage_gpu = 0;
   }
 }
@@ -848,6 +862,8 @@ static void tex_free_storage(DkGlesTexture *t) {
   }
 }
 
+static int g_skip_r8_zero;
+
 static int tex_alloc_storage_d(DkGlesTexture *t, int w, int h, int depth, int levels,
                                GLenum internal_fmt, GLenum fmt, GLenum type, int *need_rgb_expand) {
   if (w <= 0 || h <= 0) return 0;
@@ -872,11 +888,9 @@ static int tex_alloc_storage_d(DkGlesTexture *t, int w, int h, int depth, int le
     return 1;
   }
 
-  int had_storage = t->has_storage;
   tex_free_storage(t);
-  if (had_storage && g_dk.frame_count > 0 && g_dk.queue) {
-    dkQueueWaitIdle(g_dk.queue);
-  }
+  /* Old image storage is freed via dkgles_defer_img_free and descriptors
+   * update via FIFO PushData, so no synchronous GPU drain is needed here. */
 
   DkImageLayoutMaker lm;
   dkImageLayoutMakerDefaults(&lm, g_dk.device);
@@ -931,7 +945,7 @@ static int tex_alloc_storage_d(DkGlesTexture *t, int w, int h, int depth, int le
   if (is_comp) g_dk.tex_alloc_comp++;
   else g_dk.tex_alloc_raw++;
 
-  if (t->target == GL_TEXTURE_2D && dk_fmt == DkImageFormat_R8_Unorm && w > 0 && h > 0 && (uint64_t)w * (uint64_t)h <= 4u * 1024u * 1024u) {
+  if (!g_skip_r8_zero && t->target == GL_TEXTURE_2D && dk_fmt == DkImageFormat_R8_Unorm && w > 0 && h > 0 && (uint64_t)w * (uint64_t)h <= 4u * 1024u * 1024u) {
     uint32_t zbytes = (uint32_t)(w * h);
     DkStageAlloc zst = dkgles_staging_alloc(zbytes, 256);
     if (zst.cpu) {
@@ -1103,8 +1117,12 @@ static void upload_tex_pixels(DkGlesTexture *t, uint16_t layer, int level, int x
     }
   } else {
     uint32_t copy_row = (uint32_t)w * dst_bpp;
-    for (int row = 0; row < h; row++) {
-      memcpy(dp + (size_t)row * dst_row, sp + (size_t)row * src_pitch, copy_row);
+    if (dst_row == src_pitch && copy_row == dst_row) {
+      memcpy(dp, sp, (size_t)copy_row * (size_t)h);
+    } else {
+      for (int row = 0; row < h; row++) {
+        memcpy(dp + (size_t)row * dst_row, sp + (size_t)row * src_pitch, copy_row);
+      }
     }
   }
 
@@ -1116,6 +1134,10 @@ static void upload_tex_pixels(DkGlesTexture *t, uint16_t layer, int level, int x
   v.mipLevelCount = 1;
   DkCopyBuf cb = { st.gpu, 0, 0 };
   DkImageRect rc = { (uint32_t)x, (uint32_t)y, 0, (uint32_t)w, (uint32_t)h, 1 };
+  if (g_dk.draws_since_barrier) {
+    dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Primitives, 0);
+    g_dk.draws_since_barrier = 0;
+  }
   dkCmdBufCopyBufferToImage(g_dk.cmdbuf, &cb, &v, &rc, 0);
   g_dk.xfer_dirty |= DK_XFER_IMAGE;
   g_dk.perf_tex_ticks += armGetSystemTick() - tx_t0;
@@ -1235,7 +1257,10 @@ void dk_glTexImage2D(GLenum target, GLint level, GLint internalformat,
   if (!t) return;
   if (level > 0) return; /* only level 0 allocates for non-storage textures */
   int expand = 0;
-  if (!tex_alloc_storage(t, width, height, 1, (GLenum)internalformat, format, type, &expand))
+  g_skip_r8_zero = (pixels != NULL || g_dk.cur_unpack_buf > 0);
+  int ok = tex_alloc_storage(t, width, height, 1, (GLenum)internalformat, format, type, &expand);
+  g_skip_r8_zero = 0;
+  if (!ok)
     return;
   if (pixels || g_dk.cur_unpack_buf > 0) {
     upload_tex_pixels(t, cube_face_layer(target), level, 0, 0, width, height, format, type, pixels, expand);
@@ -1296,6 +1321,10 @@ static void upload_comp_tex(DkGlesTexture *t, const char *tag, uint16_t layer, i
     v.mipLevelCount = 1;
     DkCopyBuf cb = { st.gpu, 0, 0 };
     DkImageRect rc = { (uint32_t)xoffset, (uint32_t)yoffset, 0, (uint32_t)width, (uint32_t)height, 1 };
+    if (g_dk.draws_since_barrier) {
+      dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Primitives, 0);
+      g_dk.draws_since_barrier = 0;
+    }
     dkCmdBufCopyBufferToImage(g_dk.cmdbuf, &cb, &v, &rc, 0);
     g_dk.xfer_dirty |= DK_XFER_IMAGE;
     g_dk.perf_tex_ticks += armGetSystemTick() - tx_t0;
@@ -1348,6 +1377,10 @@ static void upload_comp_tex(DkGlesTexture *t, const char *tag, uint16_t layer, i
   v.mipLevelCount = 1;
   DkCopyBuf cb = { st.gpu, 0, 0 };
   DkImageRect rc = { (uint32_t)xoffset, (uint32_t)yoffset, 0, (uint32_t)width, (uint32_t)height, 1 };
+  if (g_dk.draws_since_barrier) {
+    dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Primitives, 0);
+    g_dk.draws_since_barrier = 0;
+  }
   dkCmdBufCopyBufferToImage(g_dk.cmdbuf, &cb, &v, &rc, 0);
   g_dk.xfer_dirty |= DK_XFER_IMAGE;
   g_dk.perf_tex_ticks += armGetSystemTick() - tx_t0;
@@ -1894,13 +1927,15 @@ static const DkImageView *get_fbo_color_view(GLuint fid, int *out_w, int *out_h)
   DkGlesFbo *f = &g_dk.fbos[fid];
   if (f->color_id[0] == 0) return NULL;
   if (f->color_is_rbo[0]) {
+    if (f->color_id[0] >= DK_MAX_RBOS) return NULL;
     DkGlesRbo *r = &g_dk.rbos[f->color_id[0]];
-    if (!r->has_storage) return NULL;
+    if (!r->used || !r->has_storage) return NULL;
     *out_w = r->width; *out_h = r->height;
     return &r->dk_view;
   } else {
+    if (f->color_id[0] >= DK_MAX_TEXTURES) return NULL;
     DkGlesTexture *t = &g_dk.textures[f->color_id[0]];
-    if (!t->has_storage) return NULL;
+    if (!t->used || !t->has_storage) return NULL;
     *out_w = t->width; *out_h = t->height;
     return &t->dk_view;
   }

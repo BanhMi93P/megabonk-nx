@@ -132,7 +132,8 @@ static void dk_glMemoryBarrier_wrap(GLbitfield barriers) {
   }
   if (g_dk.initialized && g_dk.frame_active && g_dk.cmdbuf) {
     dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Full,
-                    DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader);
+                    DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache |
+                    DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors);
     g_dk.xfer_dirty = 0;
     g_dk.draws_since_barrier = 0;
   }
