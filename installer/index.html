@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101513">
+  <title>Megabonk NX Installer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <div class="language-picker"><label for="language" data-i18n="language">Language</label><select id="language"><option value="en">English</option><option value="ru">Русский</option><option value="es">Español</option><option value="pt">Português</option><option value="fr">Français</option><option value="de">Deutsch</option></select></div>
+    <header><span class="eyebrow" data-i18n="eyebrow">NINTENDO SWITCH · COMMUNITY PORT</span><h1>MEGA<span>BONK</span><small>NX INSTALLER</small></h1><p data-i18n="tagline">Get your adventure ready for Switch.</p></header>
+    <section class="intro"><div><b data-i18n="privacyTitle">YOUR FILES. YOUR DEVICE.</b><p data-i18n="privacy">Build an SD card package in your browser. Your game files stay on your computer.</p></div><div class="pill" data-i18n="compatible">v1.0.4 compatible</div></section>
+    <section class="card"><div class="step">01</div><div><h2 data-i18n="choose">Choose your files</h2><p data-i18n="chooseHelp">You'll need your own copies of both OpenBonk APKs and the Megabonk NX v1.0.4 release ZIP.</p>
+      <label><span data-i18n="runtime">OpenBonk 0.1.45 runtime APK</span><input id="runtime" type="file" accept=".apk"></label>
+      <label><span data-i18n="data">OpenBonk 0.1.37 full data APK</span><input id="data" type="file" accept=".apk"></label>
+      <label><span data-i18n="release">Megabonk NX v1.0.4 release ZIP</span><input id="release" type="file" accept=".zip"></label>
+      <p class="links"><a href="https://github.com/martin2844/OpenBonk/releases" target="_blank" rel="noopener" data-i18n="openbonkReleases">OpenBonk releases ↗</a><a href="https://github.com/BanhMi93P/megabonk-nx/releases/tag/v1.0.4" target="_blank" rel="noopener" data-i18n="portRelease">Megabonk NX release ↗</a></p>
+    </div></section>
+    <section class="card"><div class="step">02</div><div><h2 data-i18n="buildTitle">Build your package</h2><p data-i18n="buildHelp">Use a current desktop Chrome or Edge browser. Choose a destination with enough free space for the finished ZIP.</p><button id="build" data-i18n="buildButton">CREATE SD PACKAGE ↗</button><progress id="progress" max="100" value="0"></progress><p id="status" role="status" aria-live="polite">Select all three files to get started.</p></div></section>
+    <section class="card"><div class="step">03</div><div><h2 data-i18n="ready">Ready to play</h2><p data-i18n="readyHelp">Extract the completed ZIP to the root of your Switch SD card. On first launch the port builds its required base.apk automatically.</p><p class="notice" data-i18n="launch">Launch through Title Override: hold R while opening an installed title, then select Megabonk NX.</p><p data-i18n="backup">If updating an existing installation, keep a backup of your saves and configuration.</p></div></section>
+    <footer><section class="legal"><h2 data-i18n="credits">Credits &amp; legal information</h2><p><span data-i18n="portAuthor">Megabonk NX port and original repository:</span> <a href="https://github.com/BanhMi93P">Bánh Mì (BanhMi93P)</a> · <span data-i18n="portCopyright">© 2026 Bánh Mì. Port code is licensed under the MIT License.</span> <a href="https://github.com/BanhMi93P/megabonk-nx/blob/main/LICENSE" data-i18n="license">Full license ↗</a></p><p><span data-i18n="thirdParty">Some third-party components have their own licenses, including GPL-3.0-or-later. See the release notes.</span> <a href="https://github.com/BanhMi93P/megabonk-nx/releases/tag/v1.0.4">v1.0.4 ↗</a></p><p><span data-i18n="installerAuthor">Web installer:</span> <a href="https://github.com/Vasin228">Vasin228</a>.</p><p data-i18n="rights">Megabonk and OpenBonk belong to their respective rights holders. Game code, assets and APKs are not included. Supply your own legally obtained game files.</p><p data-i18n="unofficial">This is an unofficial community project and is not affiliated with or endorsed by Nintendo or the game’s rights holders. Nintendo Switch is a trademark of Nintendo.</p><a class="repo-link" href="https://github.com/BanhMi93P/megabonk-nx" data-i18n="repository">MEGABONK NX ON GITHUB ↗</a></section></footer>
+  </main><script src="i18n.js"></script><script type="module" src="app.js"></script>
+</body></html>

@@ -1,4 +1,4 @@
-<p align="center"><img width="240" height="240" alt="icon" src="icon.jpg" /></p>
+<p align="center"><img alt="Megabonk for Nintendo Switch — animated banner" src="docs/megabonk-banner.gif" /></p>
 
 <p align="center">
   <a href="https://ko-fi.com/banhmi93p"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi"></a>
@@ -27,6 +27,12 @@ To play on your Nintendo Switch, you **must supply your own legally obtained And
 ---
 
 ## 1. Preparing Required Game Files
+
+### Web installer
+
+The [browser installer](installer/) builds an SD card ZIP locally from your OpenBonk 0.1.45 runtime APK, full 0.1.37 data APK and official Megabonk NX v1.0.4 release ZIP. It verifies the OBB and release files; your game files stay on your computer. The installer supports English, Russian, Spanish, Portuguese, French and German.
+
+To run it locally or configure GitHub Pages, see the [installer instructions](installer/README.md). Use a current desktop Chrome or Edge browser.
 
 ### Required APK Versions (Exact Match Required)
 This port combines the **latest bug-fix runtime binaries/assets** from **`OpenBonk 0.1.45.apk`** with the **game data OBB** bundled inside **`OpenBonk-v0.1.37-beta-full-apkvision.apk`**:
