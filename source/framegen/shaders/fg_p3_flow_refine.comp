@@ -1,0 +1,127 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform FlowParams
+{
+    ivec2 size;
+    vec2  inv_size;
+    float zero_bias;
+    int   do_subpixel;
+    vec2  pad0;
+} u;
+
+layout(binding = 0) uniform sampler2D texA;
+layout(binding = 1) uniform sampler2D texB;
+layout(binding = 2) uniform sampler2D texFlowCoarse;
+layout(rgba16f, binding = 0) uniform writeonly image2D imgFlowOut;
+
+// Cache 18x10 patch of Frame B features (16x8 group + 1px apron)
+shared uint shB[10][18];
+
+const vec4 W = vec4(1.0, 0.45, 0.45, 0.35);
+
+float evalPatch(vec2 uv, vec2 shiftA, vec4 bC, vec4 bL, vec4 bR, vec4 bU, vec4 bD)
+{
+    vec2 s = u.inv_size;
+    float err = 0.0;
+    err += dot(abs(bC - texture(texA, uv + shiftA)), W);
+    err += dot(abs(bL - texture(texA, uv + shiftA + vec2(-s.x, 0.0))), W) * 0.75;
+    err += dot(abs(bR - texture(texA, uv + shiftA + vec2( s.x, 0.0))), W) * 0.75;
+    err += dot(abs(bU - texture(texA, uv + shiftA + vec2(0.0, -s.y))), W) * 0.75;
+    err += dot(abs(bD - texture(texA, uv + shiftA + vec2(0.0,  s.y))), W) * 0.75;
+    return err * 0.25;
+}
+
+void main()
+{
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 groupOrigin = ivec2(gl_WorkGroupID.xy) * ivec2(16, 8);
+
+    // Cooperatively load 18x10 tile (180 entries across 128 threads -> at most 2 loads/thread)
+    uint tid = uint(lid.y) * 16u + uint(lid.x);
+    for (uint idx = tid; idx < 180u; idx += 128u)
+    {
+        int sx = int(idx % 18u);
+        int sy = int(idx / 18u);
+        vec2 sampleUv = (vec2(groupOrigin + ivec2(sx - 1, sy - 1)) + 0.5) * u.inv_size;
+        shB[sy][sx] = packUnorm4x8(texture(texB, clamp(sampleUv, vec2(0.0), vec2(1.0))));
+    }
+    barrier();
+
+    if (gid.x >= u.size.x || gid.y >= u.size.y)
+        return;
+
+    vec2 s = u.inv_size;
+    vec2 uv = (vec2(gid) + 0.5) * s;
+
+    int cx = lid.x + 1;
+    int cy = lid.y + 1;
+    vec4 bC = unpackUnorm4x8(shB[cy][cx]);
+    vec4 bL = unpackUnorm4x8(shB[cy][cx - 1]);
+    vec4 bR = unpackUnorm4x8(shB[cy][cx + 1]);
+    vec4 bU = unpackUnorm4x8(shB[cy - 1][cx]);
+    vec4 bD = unpackUnorm4x8(shB[cy + 1][cx]);
+
+    float zeroSad = evalPatch(uv, vec2(0.0), bC, bL, bR, bU, bD);
+    vec2 bestMv = vec2(0.0);
+    float bestCost = zeroSad;
+
+    // 5 coarse candidates (center + 4 neighbors at 2*inv_size step) without local-array spill
+    vec2 coarseStep = s * 2.0;
+    vec2 c0 = texture(texFlowCoarse, uv).xy;
+    vec2 c1 = texture(texFlowCoarse, uv + vec2(-coarseStep.x, 0.0)).xy;
+    vec2 c2 = texture(texFlowCoarse, uv + vec2( coarseStep.x, 0.0)).xy;
+    vec2 c3 = texture(texFlowCoarse, uv + vec2(0.0, -coarseStep.y)).xy;
+    vec2 c4 = texture(texFlowCoarse, uv + vec2(0.0,  coarseStep.y)).xy;
+
+    if (dot(c0, c0) >= 1e-10)
+    {
+        float cost = evalPatch(uv, -c0, bC, bL, bR, bU, bD) + u.zero_bias;
+        if (cost < bestCost) { bestCost = cost; bestMv = c0; }
+    }
+    if (dot(c1, c1) >= 1e-10 && dot(c1 - c0, c1 - c0) >= 1e-10)
+    {
+        float cost = evalPatch(uv, -c1, bC, bL, bR, bU, bD) + u.zero_bias;
+        if (cost < bestCost) { bestCost = cost; bestMv = c1; }
+    }
+    if (dot(c2, c2) >= 1e-10 && dot(c2 - c0, c2 - c0) >= 1e-10)
+    {
+        float cost = evalPatch(uv, -c2, bC, bL, bR, bU, bD) + u.zero_bias;
+        if (cost < bestCost) { bestCost = cost; bestMv = c2; }
+    }
+    if (dot(c3, c3) >= 1e-10 && dot(c3 - c0, c3 - c0) >= 1e-10)
+    {
+        float cost = evalPatch(uv, -c3, bC, bL, bR, bU, bD) + u.zero_bias;
+        if (cost < bestCost) { bestCost = cost; bestMv = c3; }
+    }
+    if (dot(c4, c4) >= 1e-10 && dot(c4 - c0, c4 - c0) >= 1e-10)
+    {
+        float cost = evalPatch(uv, -c4, bC, bL, bR, bU, bD) + u.zero_bias;
+        if (cost < bestCost) { bestCost = cost; bestMv = c4; }
+    }
+
+    // Local 5-point cross refinement (+-1 texel at current level)
+    vec2 mvCenter = bestMv;
+    float cL = evalPatch(uv, -(mvCenter + vec2(-s.x,  0.0)), bC, bL, bR, bU, bD) + u.zero_bias;
+    float cR = evalPatch(uv, -(mvCenter + vec2( s.x,  0.0)), bC, bL, bR, bU, bD) + u.zero_bias;
+    float cU = evalPatch(uv, -(mvCenter + vec2( 0.0, -s.y)), bC, bL, bR, bU, bD) + u.zero_bias;
+    float cD = evalPatch(uv, -(mvCenter + vec2( 0.0,  s.y)), bC, bL, bR, bU, bD) + u.zero_bias;
+
+    if (cL < bestCost) { bestCost = cL; bestMv = mvCenter + vec2(-s.x,  0.0); }
+    if (cR < bestCost) { bestCost = cR; bestMv = mvCenter + vec2( s.x,  0.0); }
+    if (cU < bestCost) { bestCost = cU; bestMv = mvCenter + vec2( 0.0, -s.y); }
+    if (cD < bestCost) { bestCost = cD; bestMv = mvCenter + vec2( 0.0,  s.y); }
+
+    if (u.do_subpixel != 0 && bestMv == mvCenter && dot(mvCenter, mvCenter) > 1e-10)
+    {
+        float denomX = 2.0 * (cL + cR - 2.0 * bestCost);
+        float denomY = 2.0 * (cU + cD - 2.0 * bestCost);
+        float subX = (denomX > 1e-5) ? clamp((cL - cR) / denomX, -0.5, 0.5) : 0.0;
+        float subY = (denomY > 1e-5) ? clamp((cU - cD) / denomY, -0.5, 0.5) : 0.0;
+        bestMv += vec2(subX, subY) * s;
+    }
+
+    imageStore(imgFlowOut, gid, vec4(bestMv, bestCost, zeroSad));
+}

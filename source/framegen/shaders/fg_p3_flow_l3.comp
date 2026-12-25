@@ -1,0 +1,89 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform FlowParams
+{
+    ivec2 size;
+    vec2  inv_size;
+    float zero_bias;
+    int   do_subpixel;
+    vec2  pad0;
+} u;
+
+layout(binding = 0) uniform sampler2D texA;
+layout(binding = 1) uniform sampler2D texB;
+layout(rgba16f, binding = 0) uniform writeonly image2D imgFlowOut;
+
+const vec4 W = vec4(1.0, 0.45, 0.45, 0.35);
+
+float evalSad3x3(vec2 uv, vec2 shift, vec4 bC, vec4 bL, vec4 bR, vec4 bU, vec4 bD)
+{
+    vec2 s = u.inv_size;
+    float err = 0.0;
+    err += dot(abs(bC - texture(texA, uv + shift)), W);
+    err += dot(abs(bL - texture(texA, uv + shift + vec2(-s.x, 0.0))), W) * 0.75;
+    err += dot(abs(bR - texture(texA, uv + shift + vec2( s.x, 0.0))), W) * 0.75;
+    err += dot(abs(bU - texture(texA, uv + shift + vec2(0.0, -s.y))), W) * 0.75;
+    err += dot(abs(bD - texture(texA, uv + shift + vec2(0.0,  s.y))), W) * 0.75;
+    return err * 0.25;
+}
+
+void main()
+{
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= u.size.x || gid.y >= u.size.y)
+        return;
+
+    vec2 s = u.inv_size;
+    vec2 uv = (vec2(gid) + 0.5) * s;
+
+    vec4 bC = texture(texB, uv);
+    vec4 bL = texture(texB, uv + vec2(-s.x, 0.0));
+    vec4 bR = texture(texB, uv + vec2( s.x, 0.0));
+    vec4 bU = texture(texB, uv + vec2(0.0, -s.y));
+    vec4 bD = texture(texB, uv + vec2(0.0,  s.y));
+
+    float zeroSad = evalSad3x3(uv, vec2(0.0), bC, bL, bR, bU, bD);
+    vec2 bestShift = vec2(0.0);
+    float bestCost = zeroSad;
+
+    // Step 1: coarse 9-point search at +-2 texels on L3
+    const ivec2 step1[8] = ivec2[8](
+        ivec2(-2,  0), ivec2( 2,  0), ivec2( 0, -2), ivec2( 0,  2),
+        ivec2(-2, -2), ivec2( 2, -2), ivec2(-2,  2), ivec2( 2,  2)
+    );
+    ivec2 center = ivec2(0);
+    for (int i = 0; i < 8; ++i)
+    {
+        vec2 sh = vec2(step1[i]) * s;
+        float cost = evalSad3x3(uv, sh, bC, bL, bR, bU, bD) + u.zero_bias;
+        if (cost < bestCost)
+        {
+            bestCost = cost;
+            bestShift = sh;
+            center = step1[i];
+        }
+    }
+
+    // Step 2: 8-neighbor refinement (+-1 texel) around best coarse center
+    const ivec2 step2[8] = ivec2[8](
+        ivec2(-1,  0), ivec2( 1,  0), ivec2( 0, -1), ivec2( 0,  1),
+        ivec2(-1, -1), ivec2( 1, -1), ivec2(-1,  1), ivec2( 1,  1)
+    );
+    for (int i = 0; i < 8; ++i)
+    {
+        ivec2 off = center + step2[i];
+        vec2 sh = vec2(off) * s;
+        float penalty = (off.x == 0 && off.y == 0) ? 0.0 : u.zero_bias;
+        float cost = evalSad3x3(uv, sh, bC, bL, bR, bU, bD) + penalty;
+        if (cost < bestCost)
+        {
+            bestCost = cost;
+            bestShift = sh;
+        }
+    }
+
+    // Store shift as (B_uv -> A_uv) displacement
+    imageStore(imgFlowOut, gid, vec4(-bestShift, bestCost, zeroSad));
+}

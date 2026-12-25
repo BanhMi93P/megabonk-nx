@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <errno.h>
 
 #include "sd2_config.h"
 
@@ -9,6 +10,7 @@ Sd2Config sd2_config = {
   .log          = 0,
   .debug        = 0,
   .fps          = 60,
+  .framegen     = 0,
   .vsync        = 0,
   .width        = 1072,
   .height       = 603,
@@ -31,6 +33,8 @@ static const char DEFAULT_TEXT[] =
   "debug=0\n"
   "# Target frame rate: 60 or 30\n"
   "fps=60\n"
+  "# Experimental 30-to-60 frame generation (0=off, 1=balanced, 2=performance)\n"
+  "framegen=0\n"
   "# VSync (1=on, 0=off; set 0 to remove 20/30 FPS VSync staircase)\n"
   "vsync=0\n"
   "# Render resolution (default 1072x603; alternatives: 1280x720, 1152x648, 960x540)\n"
@@ -49,6 +53,35 @@ static const char DEFAULT_TEXT[] =
   "# Load libmegabonk_lua.so for local Lua mods (1=on, 0=off)\n"
   "lua_mods=1\n";
 
+static void load_framegen_override(const char *root) {
+  char path[600];
+  snprintf(path, sizeof path, "%s/framegen.mode", root);
+  FILE *file = fopen(path, "r");
+  if (!file) return;
+  int mode;
+  if (fscanf(file, "%d", &mode) == 1 && mode >= 0 && mode <= 2)
+    sd2_config.framegen = mode;
+  fclose(file);
+}
+
+int sd2_config_save_framegen(const char *root, int mode) {
+  char path[600], temporary[600];
+  if (mode < 0 || mode > 2 ||
+      snprintf(path, sizeof path, "%s/framegen.mode", root) >= (int)sizeof path ||
+      snprintf(temporary, sizeof temporary, "%s/framegen.mode.tmp", root) >= (int)sizeof temporary)
+    return -1;
+
+  FILE *file = fopen(temporary, "w");
+  if (!file) return -1;
+  int written = fprintf(file, "%d\n", mode);
+  int closed = fclose(file);
+  if (written < 0 || closed != 0) return -1;
+  if (rename(temporary, path) == 0) return 0;
+  if (errno == EEXIST && remove(path) == 0)
+    return rename(temporary, path);
+  return -1;
+}
+
 void sd2_config_load(const char *root) {
   char path[600];
   snprintf(path, sizeof path, "%s/config.txt", root);
@@ -60,6 +93,7 @@ void sd2_config_load(const char *root) {
       fputs(DEFAULT_TEXT, f);
       fclose(f);
     }
+    load_framegen_override(root);
     return;
   }
 
@@ -75,6 +109,8 @@ void sd2_config_load(const char *root) {
       sd2_config.debug = i != 0;
     else if (sscanf(line, "fps=%d", &i) == 1)
       sd2_config.fps = (i == 30) ? 30 : 60;
+    else if (sscanf(line, "framegen=%d", &i) == 1)
+      sd2_config.framegen = (i >= 0 && i <= 2) ? i : 0;
     else if (sscanf(line, "vsync=%d", &i) == 1)
       sd2_config.vsync = i != 0;
     else if (sscanf(line, "width=%d", &i) == 1 && i >= 640 && i <= 1920)
@@ -98,4 +134,5 @@ void sd2_config_load(const char *root) {
       sd2_config.lua_mods = i != 0;
   }
   fclose(f);
+  load_framegen_override(root);
 }

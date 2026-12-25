@@ -1,0 +1,68 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform PyramidParams
+{
+    ivec2 l0_size;
+    ivec2 l1_size;
+    ivec2 l2_size;
+    ivec2 l3_size;
+    vec2  inv_l0_size;
+    vec2  pad0;
+} u;
+
+layout(binding = 0) uniform sampler2D texL0;
+layout(rgba8, binding = 0) uniform writeonly image2D imgL1;
+layout(rgba8, binding = 1) uniform writeonly image2D imgL2;
+layout(rgba8, binding = 2) uniform writeonly image2D imgL3;
+
+shared uint shL1[16][16];
+shared uint shL2[8][8];
+
+void main()
+{
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+
+    // Hardware bilinear at 2x2 center in L0 produces L1 directly
+    vec2 uvL0 = (vec2(gid) * 2.0 + 1.0) * u.inv_l0_size;
+    vec4 v1 = texture(texL0, clamp(uvL0, vec2(0.0), vec2(1.0)));
+
+    if (gid.x < u.l1_size.x && gid.y < u.l1_size.y)
+        imageStore(imgL1, gid, v1);
+
+    shL1[lid.y][lid.x] = packUnorm4x8(v1);
+    barrier();
+
+    if (lid.x < 8 && lid.y < 8)
+    {
+        ivec2 p = lid * 2;
+        vec4 a = unpackUnorm4x8(shL1[p.y][p.x]);
+        vec4 b = unpackUnorm4x8(shL1[p.y][p.x + 1]);
+        vec4 c = unpackUnorm4x8(shL1[p.y + 1][p.x]);
+        vec4 d = unpackUnorm4x8(shL1[p.y + 1][p.x + 1]);
+        vec4 v2 = 0.25 * (a + b + c + d);
+
+        ivec2 g2 = ivec2(gl_WorkGroupID.xy) * 8 + lid;
+        if (g2.x < u.l2_size.x && g2.y < u.l2_size.y)
+            imageStore(imgL2, g2, v2);
+
+        shL2[lid.y][lid.x] = packUnorm4x8(v2);
+    }
+    barrier();
+
+    if (lid.x < 4 && lid.y < 4)
+    {
+        ivec2 p = lid * 2;
+        vec4 a = unpackUnorm4x8(shL2[p.y][p.x]);
+        vec4 b = unpackUnorm4x8(shL2[p.y][p.x + 1]);
+        vec4 c = unpackUnorm4x8(shL2[p.y + 1][p.x]);
+        vec4 d = unpackUnorm4x8(shL2[p.y + 1][p.x + 1]);
+        vec4 v3 = 0.25 * (a + b + c + d);
+
+        ivec2 g3 = ivec2(gl_WorkGroupID.xy) * 4 + lid;
+        if (g3.x < u.l3_size.x && g3.y < u.l3_size.y)
+            imageStore(imgL3, g3, v3);
+    }
+}

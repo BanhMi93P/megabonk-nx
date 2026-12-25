@@ -1,0 +1,132 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform WarpParams
+{
+    vec4 crop_A;
+    vec4 crop_B;
+    ivec2 dst_size;
+    vec2  inv_dst_size;
+    float blend_t;
+    float hud_strength;
+    uint  dst_is_bgra;
+    uint  viz_mode; // 0=FrameGen, 1=Bypass B, 2=MV, 3=HUD mask, 4=Occlusion
+    uint  preserve_bright_edges;
+} u;
+
+layout(std430, binding = 0) buffer SceneCutBuf
+{
+    uint sum_sad_q8;
+    uint sample_count;
+} g_sceneCut;
+
+layout(binding = 0) uniform sampler2D texFrameA;
+layout(binding = 1) uniform sampler2D texFrameB;
+layout(binding = 2) uniform sampler2D texFlowClean;
+layout(rgba8, binding = 0) uniform writeonly image2D imgOut;
+
+vec4 storeFormat(vec4 rgba)
+{
+    return (u.dst_is_bgra != 0u) ? rgba.bgra : rgba;
+}
+
+void main()
+{
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= u.dst_size.x || gid.y >= u.dst_size.y)
+        return;
+
+    vec2 uv = (vec2(gid) + 0.5) * u.inv_dst_size;
+
+    if (u.viz_mode == 1u)
+    {
+        vec4 colB_raw = texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw);
+        imageStore(imgOut, gid, storeFormat(colB_raw));
+        return;
+    }
+
+    // Endpoint invariants: scene-cut and ghost suppression must not change source frames.
+    if (u.viz_mode == 0u && u.blend_t <= 0.0)
+    {
+        imageStore(imgOut, gid, storeFormat(texture(texFrameA, u.crop_A.xy + uv * u.crop_A.zw)));
+        return;
+    }
+    if (u.viz_mode == 0u && u.blend_t >= 1.0)
+    {
+        imageStore(imgOut, gid, storeFormat(texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw)));
+        return;
+    }
+
+    // Scene cut check computed directly on GPU without CPU roundtrip
+    bool sceneCut = false;
+    if (g_sceneCut.sample_count > 0u)
+    {
+        float meanSad = float(g_sceneCut.sum_sad_q8) / (float(g_sceneCut.sample_count) * 255.0);
+        sceneCut = (meanSad > 0.28);
+    }
+
+    if (u.viz_mode == 0u && sceneCut)
+    {
+        vec4 colB_raw = texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw);
+        imageStore(imgOut, gid, storeFormat(colB_raw));
+        return;
+    }
+
+    vec4 flow = texture(texFlowClean, uv);
+    vec2 mv = flow.xy;
+    float occ = flow.z;
+    float hudW = clamp(flow.w * u.hud_strength, 0.0, 1.0);
+
+    if (u.viz_mode == 2u)
+    {
+        vec3 mvVis = vec3(0.5 + mv.x * 14.0, 0.5 + mv.y * 14.0, length(mv) * 10.0);
+        imageStore(imgOut, gid, storeFormat(vec4(clamp(mvVis, 0.0, 1.0), 1.0)));
+        return;
+    }
+    if (u.viz_mode == 3u)
+    {
+        vec4 colB_raw = texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw);
+        vec3 hudVis = mix(colB_raw.rgb * 0.35, vec3(0.0, 1.0, 1.0), hudW);
+        imageStore(imgOut, gid, storeFormat(vec4(hudVis, 1.0)));
+        return;
+    }
+    if (u.viz_mode == 4u)
+    {
+        vec4 colB_raw = texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw);
+        vec3 occVis = mix(colB_raw.rgb * 0.35, vec3(1.0, 0.15, 0.55), occ);
+        imageStore(imgOut, gid, storeFormat(vec4(occVis, 1.0)));
+        return;
+    }
+
+    vec2 mvEff = (hudW > 0.5) ? vec2(0.0) : mv * (1.0 - hudW) * (1.0 - 0.35 * occ);
+    vec2 uvA = clamp(uv - u.blend_t * mvEff, vec2(0.0), vec2(1.0));
+    vec2 uvB = clamp(uv + (1.0 - u.blend_t) * mvEff, vec2(0.0), vec2(1.0));
+
+    vec4 colA = texture(texFrameA, u.crop_A.xy + uvA * u.crop_A.zw);
+    vec4 colB = texture(texFrameB, u.crop_B.xy + uvB * u.crop_B.zw);
+
+    if (u.preserve_bright_edges != 0u)
+    {
+        vec4 rawA = texture(texFrameA, u.crop_A.xy + uv * u.crop_A.zw);
+        vec4 rawB = texture(texFrameB, u.crop_B.xy + uv * u.crop_B.zw);
+        vec3 bright = max(max(colA.rgb, colB.rgb), max(rawA.rgb, rawB.rgb));
+        vec3 dark = min(min(colA.rgb, colB.rgb), min(rawA.rgb, rawB.rgb));
+        // Keep white icon and text edges in the current frame at their original positions.
+        // Check the warped samples too so an edge cannot leave a displaced duplicate.
+        if (min(bright.r, min(bright.g, bright.b)) > 0.62 &&
+            dot(bright - dark, vec3(0.299, 0.587, 0.114)) > 0.18)
+        {
+            imageStore(imgOut, gid, storeFormat(rawB));
+            return;
+        }
+    }
+
+    float diff = dot(abs(colA.rgb - colB.rgb), vec3(0.299, 0.587, 0.114));
+    float ghostSuppress = smoothstep(0.08, 0.28, diff) * (0.4 + 0.6 * occ);
+    float w = mix(u.blend_t, 1.0, ghostSuppress * 0.65);
+
+    vec4 outCol = mix(colA, colB, w);
+    outCol.a = 1.0;
+    imageStore(imgOut, gid, storeFormat(outCol));
+}

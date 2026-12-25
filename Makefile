@@ -27,9 +27,11 @@ endif
 
 ifeq ($(BACKEND),deko3d)
   BUILD    := temp/build-deko3d
-  SOURCES  := source source/dkgles3
-  INCLUDES := source source/dkgles3
+  SOURCES  := source source/dkgles3 source/framegen
+  INCLUDES := source source/dkgles3 source/framegen
   DEFINES  += -DMB_BACKEND_DEKO3D=1
+  FG_SHADERS := fg_p1_extract fg_p2_pyramid fg_p3_flow_l3 fg_p3_flow_refine fg_p4_filter fg_p5_warp
+  UAM ?= $(DEVKITPRO)/tools/bin/uam
 else
   BUILD    := temp/build-mesa
   SOURCES  := source
@@ -82,7 +84,7 @@ CPPFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES   := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 
 export LD := $(CXX)
-export OFILES  := $(SFILES:.s=.o) $(CPPFILES:.cpp=.o) $(CFILES:.c=.o)
+export OFILES  := $(SFILES:.s=.o) $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(addsuffix .dksh.o,$(FG_SHADERS))
 export INCLUDE := $(foreach dir,$(INCLUDES),-I../../$(dir)) \
                   -I$(PORTLIBS)/include -I$(PORTLIBS)/include/SDL2 \
                   -I$(LIBNX)/include -I.
@@ -105,5 +107,13 @@ $(OUTPUT).nacp: ../../Makefile
 	@echo built ... $(notdir $@)
 $(OUTPUT).nro : $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf : $(OFILES)
+ifeq ($(BACKEND),deko3d)
+fg_pipeline.o: $(addsuffix _dksh.h,$(FG_SHADERS))
+%_dksh.h %.dksh.o &: %.dksh
+	@echo "[bin2o] $(notdir $<)"
+	@$(bin2o)
+%.dksh: ../../source/framegen/shaders/%.comp
+	$(UAM) -s comp -o $@ $<
+endif
 -include $(DEPENDS)
 endif

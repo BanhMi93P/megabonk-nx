@@ -107,6 +107,7 @@ sdmc:/
 | `log` | `0` / `1` | `0` | Normal/perf/watchdog logging (`0`=Release off; `logs/crash.log` **always** writes on crash) |
 | `debug` | `0` / `1` | `0` | Verbose JNI/OpenBonk/boot trace logging |
 | `fps` | `30` / `60` | `60` | Target frame rate cap |
+| `framegen` | `0` / `1` / `2` | `0` | Experimental deko3d 30-to-60 frame generation (`0`=off, `1`=balanced `320x180`, `2`=performance `240x136`). Can also be toggled live in the Video menu (`Frame generation`, saved to `framegen.mode`). |
 | `vsync` | `0` / `1` | `0` | VSync (`0` avoids 20/30 FPS staircase drops) |
 | `width` / `height` | e.g. `1280` / `720`, `1152` / `648`, `1072` / `603`, `960` / `540` | `1072` / `603` | Render resolution (16:9) |
 | `oc_mode` | `stock` / `mild` / `high` | `stock` | Clock profile (`mild`: `1224/460.8 MHz`, `high`: `1581/768 MHz`) |

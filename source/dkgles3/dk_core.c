@@ -9,7 +9,9 @@
 #include "../config.h"
 #include "../error.h"
 #include "../libc_shim.h"
+#include "../sd2_config.h"
 #include "../util.h"
+#include "../framegen/mb_framegen.h"
 
 static inline void debug_log_commit(void) { debug_log_flush(); }
 #define crashPrintf debugPrintf
@@ -523,7 +525,8 @@ int dkgles_init(void) {
 
   DkQueueMaker qm;
   dkQueueMakerDefaults(&qm, g_dk.device);
-  qm.flags = DkQueueFlags_Graphics | DkQueueFlags_MediumPrio | DkQueueFlags_DisableZcull;
+  qm.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute |
+             DkQueueFlags_MediumPrio | DkQueueFlags_DisableZcull;
   qm.commandMemorySize = 1024 * 1024;
   qm.flushThreshold = 128 * 1024;
   qm.perWarpScratchMemorySize = 8192;
@@ -752,6 +755,7 @@ int dkgles_init(void) {
   }
   dkSwapchainSetCrop(g_dk.swapchain, 0, 0, g_dk.fb_w, g_dk.fb_h);
   dkSwapchainSetSwapInterval(g_dk.swapchain, (uint32_t)g_dk.swap_interval);
+  mb_framegen_configure(g_dk.device, g_dk.fb_w, g_dk.fb_h, sd2_config.framegen);
 
   g_dk.initialized = 1;
 
@@ -924,7 +928,8 @@ EGLBoolean dk_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                   g_last_dk_err[0] ? g_last_dk_err : "(none)");
     }
   }
-  dkQueuePresentImage(g_dk.queue, g_dk.swapchain, g_dk.sc_slot);
+  if (!mb_framegen_present(g_dk.queue, g_dk.swapchain, g_dk.sc_views, g_dk.sc_slot))
+    dkQueuePresentImage(g_dk.queue, g_dk.swapchain, g_dk.sc_slot);
   dkQueueFlush(g_dk.queue);
 
   if (g_dk.num_extra_cmdmem > 0) {
@@ -1047,6 +1052,7 @@ void dkgles_shutdown(void) {
   if (!g_dk.initialized) return;
   if (g_dk.lock_init) rmutexLock(&g_dk.lock);
   dkQueueWaitIdle(g_dk.queue);
+  mb_framegen_shutdown();
   for (int s = 0; s < DK_FB_COUNT; s++) {
     drain_deferred_slot(s);
   }

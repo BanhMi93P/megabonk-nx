@@ -1,0 +1,44 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform FeatureParams
+{
+    vec4 crop_rect;   // xy = uv origin, zw = uv size
+    vec2 inv_l0_size; // 1.0 / L0 dimensions
+    vec2 pad0;
+} u;
+
+layout(binding = 0) uniform sampler2D texFrame;
+layout(rgba8, binding = 0) uniform writeonly image2D imgL0;
+
+vec3 rgbToYCbCr(vec3 c)
+{
+    float y  = dot(c, vec3(0.299, 0.587, 0.114));
+    float cb = (c.b - y) * 0.564 + 0.5;
+    float cr = (c.r - y) * 0.713 + 0.5;
+    return clamp(vec3(y, cb, cr), 0.0, 1.0);
+}
+
+void main()
+{
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(imgL0);
+    if (gid.x >= outSize.x || gid.y >= outSize.y)
+        return;
+
+    vec2 uvBase = (vec2(gid) + 0.5) * u.inv_l0_size;
+    vec2 q = u.inv_l0_size * 0.25;
+
+    vec3 cTL = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2(-q.x, -q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
+    vec3 cTR = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2( q.x, -q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
+    vec3 cBL = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2(-q.x,  q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
+    vec3 cBR = rgbToYCbCr(texture(texFrame, u.crop_rect.xy + clamp(uvBase + vec2( q.x,  q.y), 0.0, 1.0) * u.crop_rect.zw).rgb);
+
+    vec3 avg = 0.25 * (cTL + cTR + cBL + cBR);
+    float gx = abs((cTR.x + cBR.x) - (cTL.x + cBL.x)) * 0.5;
+    float gy = abs((cBL.x + cBR.x) - (cTL.x + cTR.x)) * 0.5;
+    float grad = clamp((gx + gy) * 2.0, 0.0, 1.0);
+
+    imageStore(imgL0, gid, vec4(avg, grad));
+}

@@ -37,6 +37,9 @@ FILE *__wrap_fopen(const char *path, const char *mode) {
 #include "diag.h"
 #include "config.h"
 #include "sd2_config.h"
+#ifdef MB_BACKEND_DEKO3D
+#include "framegen/mb_framegen.h"
+#endif
 
 __attribute__((noinline)) void mb_pgo_dump_now(const char *reason) {
 #ifdef MB_PGO_GEN
@@ -249,6 +252,9 @@ void cp_boot_focus(int focused) {
   if (!g_loop_running || focused == g_focused)
     return;
   g_focused = focused;
+#ifdef MB_BACKEND_DEKO3D
+  mb_framegen_set_focus(focused != 0);
+#endif
   debugPrintf("[boot] focus %s\n", focused ? "regained: resume" : "lost: pause");
   if (focused) {
     U.resume(fake_env, fake_unityplayer_thiz);
@@ -313,6 +319,12 @@ int cp_boot_and_run(void) {
   while (appletMainLoop() && !jni_quit_requested) {
     uint64_t frame_start = now_ns();
 
+    /* Apply the Video menu's saved limit even without Android frame scheduling. */
+    if (frame_start >= next_fps_update) {
+      frame_limit = game_frame_limit(game_settings_path, frame_limit);
+      next_fps_update = frame_start + 1000000000ull;
+    }
+
     diag_frame((int)frame_no);
     port_frame_tick();
     if ((frame_no % 60) == 0)
@@ -362,6 +374,11 @@ int cp_boot_and_run(void) {
       break;
     }
 
+#ifdef MB_BACKEND_DEKO3D
+    if (frame_no >= 30 && frame_no % 15 == 0)
+      mb_framegen_menu_tick();
+#endif
+
     frames++;
     frame_no++;
 
@@ -370,12 +387,11 @@ int cp_boot_and_run(void) {
 
     mb_pgo_tick(frame_no);
 
-    /* Apply the Video menu's saved limit even without Android frame scheduling. */
-    if (frame_start >= next_fps_update) {
-      frame_limit = game_frame_limit(game_settings_path, frame_limit);
-      next_fps_update = frame_start + 1000000000ull;
-    }
-    uint64_t target_ns = (1000000000ull + frame_limit - 1) / frame_limit;
+    int paced_fps = frame_limit;
+#ifdef MB_BACKEND_DEKO3D
+    paced_fps = mb_framegen_limit(frame_limit);
+#endif
+    uint64_t target_ns = (1000000000ull + paced_fps - 1) / paced_fps;
     uint64_t elapsed = now_ns() - frame_start;
     if (elapsed < target_ns)
       svcSleepThread(target_ns - elapsed);

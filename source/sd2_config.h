@@ -12,6 +12,7 @@ typedef struct {
   int   log;            /* 1 writes logs/megabonk_nx.log, logs/perf.log, logs/crash.log */
   int   debug;          /* 1 enables verbose JNI/OpenBonk/boot trace logging */
   int   fps;            /* 60 or 30 */
+  int   framegen;       /* 0=off, 1=balanced, 2=performance */
   int   vsync;          /* 1=VSync on, 0=off (avoids 20/30 FPS staircase) */
   int   width;          /* render width  (default 1280; can try 1152 or 960) */
   int   height;         /* render height (default 720;  can try 648 or 540) */
@@ -29,5 +30,6 @@ extern Sd2Config sd2_config;
 
 /* Reads <root>/config.txt, writing a commented default when it is missing. */
 void sd2_config_load(const char *root);
+int sd2_config_save_framegen(const char *root, int mode);
 
 #endif /* SD2_CONFIG_H */
