@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #ifdef MB_BACKEND_DEKO3D
+#include <deko3d.h>
 #include "dkgles3/dk_api.h"
 #else
 #include <GLES3/gl3.h>
@@ -299,7 +300,87 @@ static void rebuild_dk_overlay_cache(int fb_w, int fb_h, int fps) {
 }
 #endif
 
+#ifdef MB_BACKEND_DEKO3D
+static Mutex g_overlay_lock;
+
+static void overlay_tick_and_build_dk(int fb_w, int fb_h) {
+  uint64_t now = armGetSystemTick();
+  if (!g_last_tick) {
+    g_last_tick = now;
+  } else {
+    g_frames_win++;
+    uint64_t dt_ns = armTicksToNs(now - g_last_tick);
+    if (dt_ns >= 500000000ull) {
+      g_fps_val = (int)((g_frames_win * 1000000000ull + dt_ns / 2) / dt_ns);
+      if (g_fps_val > 999) g_fps_val = 999;
+      g_frames_win = 0;
+      g_last_tick = now;
+    }
+  }
+  if (sd2_config.show_fps && fb_w > 0 && fb_h > 0 &&
+      (g_fps_val != g_cache_fps || fb_w != g_cache_w || fb_h != g_cache_h)) {
+    rebuild_dk_overlay_cache(fb_w, fb_h, g_fps_val);
+  }
+}
+
+void mb_overlay_record_dk(void *dk_cmdbuf, const void *dk_target_view, int fb_w, int fb_h) {
+  DkCmdBuf cmd = (DkCmdBuf)dk_cmdbuf;
+  const DkImageView *cv = (const DkImageView *)dk_target_view;
+  mutexLock(&g_overlay_lock);
+  overlay_tick_and_build_dk(fb_w, fb_h);
+  if (sd2_config.show_fps && cmd && cv && fb_w > 0 && fb_h > 0 && g_rect_count > 0) {
+    dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);
+    dkCmdBufBindRenderTargets(cmd, &cv, 1, NULL);
+    DkColorWriteState cws;
+    dkColorWriteStateDefaults(&cws);
+    dkCmdBufBindColorWriteState(cmd, &cws);
+    for (int i = 0; i < g_rect_count; i++) {
+      int x = g_rects[i].x + 1, y = g_rects[i].y + 1, w = g_rects[i].w, h = g_rects[i].h;
+      if (x < fb_w && y < fb_h) {
+        if (x + w > fb_w) w = fb_w - x;
+        if (y + h > fb_h) h = fb_h - y;
+        if (w > 0 && h > 0) {
+          DkScissor sc = { (uint32_t)x, (uint32_t)(fb_h - y - h), (uint32_t)w, (uint32_t)h };
+          dkCmdBufSetScissors(cmd, 0, &sc, 1);
+          dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
+        }
+      }
+    }
+    for (int i = 0; i < g_rect_count; i++) {
+      int x = g_rects[i].x, y = g_rects[i].y, w = g_rects[i].w, h = g_rects[i].h;
+      if (x < fb_w && y < fb_h) {
+        if (x + w > fb_w) w = fb_w - x;
+        if (y + h > fb_h) h = fb_h - y;
+        if (w > 0 && h > 0) {
+          DkScissor sc = { (uint32_t)x, (uint32_t)(fb_h - y - h), (uint32_t)w, (uint32_t)h };
+          dkCmdBufSetScissors(cmd, 0, &sc, 1);
+          dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0.25f, 1.0f, 0.25f, 1.0f);
+        }
+      }
+    }
+  }
+  mutexUnlock(&g_overlay_lock);
+}
+#endif
+
 void mb_overlay_draw(int fb_w, int fb_h) {
+#ifdef MB_BACKEND_DEKO3D
+  mutexLock(&g_overlay_lock);
+  overlay_tick_and_build_dk(fb_w, fb_h);
+  if (!sd2_config.show_fps || fb_w <= 0 || fb_h <= 0 || g_rect_count <= 0) {
+    mutexUnlock(&g_overlay_lock);
+    return;
+  }
+  dkgles_draw_overlay_begin(fb_w, fb_h);
+  for (int i = 0; i < g_rect_count; i++)
+    dkgles_draw_overlay_rect(fb_w, fb_h, g_rects[i].x + 1, g_rects[i].y + 1,
+                             g_rects[i].w, g_rects[i].h, 0.0f, 0.0f, 0.0f);
+  for (int i = 0; i < g_rect_count; i++)
+    dkgles_draw_overlay_rect(fb_w, fb_h, g_rects[i].x, g_rects[i].y,
+                             g_rects[i].w, g_rects[i].h, 0.25f, 1.0f, 0.25f);
+  dkgles_draw_overlay_end();
+  mutexUnlock(&g_overlay_lock);
+#else
   uint64_t now = armGetSystemTick();
   if (!g_last_tick) {
     g_last_tick = now;
@@ -317,20 +398,6 @@ void mb_overlay_draw(int fb_w, int fb_h) {
   if (!sd2_config.show_fps || fb_w <= 0 || fb_h <= 0)
     return;
 
-#ifdef MB_BACKEND_DEKO3D
-  if (g_fps_val != g_cache_fps || fb_w != g_cache_w || fb_h != g_cache_h)
-    rebuild_dk_overlay_cache(fb_w, fb_h, g_fps_val);
-  if (g_rect_count <= 0)
-    return;
-  dkgles_draw_overlay_begin(fb_w, fb_h);
-  for (int i = 0; i < g_rect_count; i++)
-    dkgles_draw_overlay_rect(fb_w, fb_h, g_rects[i].x + 1, g_rects[i].y + 1,
-                             g_rects[i].w, g_rects[i].h, 0.0f, 0.0f, 0.0f);
-  for (int i = 0; i < g_rect_count; i++)
-    dkgles_draw_overlay_rect(fb_w, fb_h, g_rects[i].x, g_rects[i].y,
-                             g_rects[i].w, g_rects[i].h, 0.25f, 1.0f, 0.25f);
-  dkgles_draw_overlay_end();
-#else
   int gl_ok = overlay_gl_init();
   int need_rebuild = (g_fps_val != g_cache_fps || fb_w != g_cache_w || fb_h != g_cache_h);
   if (need_rebuild)

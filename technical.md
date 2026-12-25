@@ -730,3 +730,31 @@ nouveau/horizon: VA teardown free 0x1ffff80000 failed: 0x195c; quarantining VA r
   2. **Màn hình cố định 60 Hz (không VRR/120 Hz)**: Mọi FrameGen 2× đều buộc khóa FPS thật xuống `30 FPS` (`30 thật + 30 giả`), tệ hơn hẳn native `4x+ FPS`.
   3. **Thiếu toolchain biên dịch runtime trên Switch**: Muốn người dùng chỉ chép `Lossless.dll` vào `lsfg/` (không vi phạm bản quyền đóng gói shader) phải nhúng đồng thời `DXBC→SPIR-V` (`dxvk`) + `SPIR-V→GLSL` + compiler sang Maxwell chạy trên ARM64 Switch.
   4. **VRAM**: Pipeline LSFG cần thêm `~60–100 MB` texture `RGBA16F`, trong khi `megabonk_nx` đang dùng `240/256 MB` `img_pool`.
+
+---
+
+## 23. Lossless Scaling Frame Generation (`lsfg-deko3d` + On-Switch `Lossless.dll` Compiler)
+
+- **Kiến trúc (theo `StevensND/nfsmw-nx` & `celosia-nx`, GPL-3.0-or-later)**:
+  - **Vendored static libs (`thirdparty/lsfg_libs.mk` → `temp/libs-deko3d/`)**:
+    - `libuam.a` (`6,081,012 B`, C99 / C++11 `-fno-exceptions -fno-rtti -DNDEBUG`, devkitPro `uam 1.1.0` patched cho Switch ARM64)
+    - `libspirv_cross.a` (`3,612,424 B`, C++17 `-fexceptions -fno-rtti`, `CompilerGLSL` backend)
+    - `liblsfg_deko3d.a` (`157,688 B`, C++20 `-fno-exceptions -fno-rtti`, 13 file runtime)
+  - **On-Switch Preparation (`source/lsfg/`)**:
+    - `lsfg_dxbc.{hpp,cpp}`: port C++20 từ `lsfg_dxbc.js` — truyền thẳng DLL `<=3.2.2` đã có SPIR-V, dịch 48 shader DXBC `CS_5_0` của `Lossless.dll 3.3.0+` thành synthetic PE chứa 98 module SPIR-V (`303..400`) với binding `b#=#, s#=16+#, t#=32+#, u#=48+#`. Host-test: `0` lỗi cấu trúc, loại bỏ luôn 1 `OpPhi` hằng dư thừa trong JS ở ID `356`/`379`.
+    - `lsfg_translate.cpp` (`-std=gnu++20 -fexceptions`): vá format storage image chưa khai báo (`rgba8`), chạy `SPIRV-Cross` GLSL 450 + `build_dummy_sampler_for_combined_images()` + gán slot dày đặc `0..N-1`.
+    - `lsfg_prepare.cpp`: gọi `uam::init(true)` → `uam::compile(Stage::Compute)` → `lsfg::dksh::validate()` → `lsfg::cache::validate()` → ghi `manifest.bin` + `00.dksh`..`24.dksh` + `fsdevCommitDevice("sdmc")`. Bắt buộc chạy trên **1 thread riêng stack `8 MB`** (`priority 0x3B`).
+  - **Runtime Deko3D (`mb_lsfg.{h,cpp}` + `lsfg_order.h`)**:
+    - `dk_core.c`: thêm `DkQueueFlags_Compute` và **`perWarpScratchMemorySize = 65536`**.
+    - Zero-copy input (`history[2]` làm FBO 0 trực tiếp qua `g_dk.lsfg_rt_view`) & zero-copy output (`disp_gen[2]` gắn vào descriptor `image_descs_ + 0..1`).
+    - Wave scheduler (`lsfg_order.h`): gom 100 dispatch/frame từ **`84` barrier còn `41`**.
+    - Async `PresentWorker` (`64 KB` stack, `priority 0x2C`, 4 slice `present_cmd_mem` `256 KB` chống ghi đè) gọi `mb_overlay_record_dk()` trên **cả frame generated lẫn real** để FPS counter sắc nét, không bị LSFG méo, và đếm đúng FPS hiển thị.
+    - Guard `mb_lsfg_menu_tick()` tại `frame_no >= 30 && (frame_no % 15) == 0` để tránh gọi IL2CPP trước khi Unity khởi tạo domain.
+  - **Menu (`mb_lsfg_menu.c`)**:
+    - Hook `EnumSetting::UpdateValue` (prologue `0xf81e0ffe, 0xa9014ff4, 0x2a0103f4, 0xaa0003f3`), chèn hàng **`Lossless Scaling`** dưới `Low performance mode`, lưu `lsfg.mode`.
+    - Trạng thái: `Not installed (put Lossless.dll in lsfg/)`, `Compiling... (i/25)`, `Compile error (check logs)`, `Off` / `30 -> 60` / `25 -> 50` / `20 -> 40`.
+- **Kết quả kiểm thử Ryujinx (trên `Lossless.dll` v3.3.0.0)**:
+  - **Test 1 (`lsfg/` trống, `lsfg=0`)**: `status=not_installed`, `miss_sh=0`, `resample=1`, `ERR_COUNT=0`.
+  - **Test 2 (`Lossless.dll` v3.3.0.0, `lsfg=1`, biên dịch lần đầu)**: `25/25` `.dksh` + `manifest.bin` (`10,744 B`) biên dịch xong trong **`23.43 s`**, `ready 1072x603 performance flow 1/4 x2: 25 passes, 100 dispatches, cycle 6, warmup 2, 1.2 MiB own, scratch 2048, waits 84->41`, `swap=0.2ms`, paced `29.6–29.7 FPS` real (`30 -> 60`), `ERR_COUNT=0`.
+  - **Test 3 (cache sẵn, `lsfg=1`)**: `status=ready`, bỏ qua biên dịch, `ERR_COUNT=0`.
+- **Vấn đề pháp lý**: `.gitignore` chặn `framegen/`, `lsfg/`, `megabonk_nx/lsfg/`, `megabonk_nx/lsfg.mode`, `*.dll`, `*.dksh`. Không bao giờ commit/phát hành `Lossless.dll` hay cache `.dksh`.

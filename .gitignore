@@ -48,3 +48,11 @@ port android.txt
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Lossless Scaling user files & compiled LSFG shader caches (NEVER commit)
+/framegen/
+/lsfg/
+/megabonk_nx/lsfg/
+/megabonk_nx/lsfg.mode
+*.dll
+*.dksh

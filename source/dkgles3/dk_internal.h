@@ -433,6 +433,7 @@ typedef struct {
   DkSwapchain swapchain;
   DkImage     sc_images[DK_FB_COUNT];
   DkImageView sc_views[DK_FB_COUNT];
+  const DkImageView *lsfg_rt_view;
   uint32_t    sc_mem_off[DK_FB_COUNT];
   DkImage     sc_depth;
   DkImageView sc_depth_view;

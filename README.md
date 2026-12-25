@@ -113,6 +113,9 @@ sdmc:/
 | `show_fps` | `0` / `1` | `1` | Built-in transparent green FPS HUD (`L + R + Minus` to toggle) |
 | `low_perf` | `0` / `1` | `0` | OpenBonk `low_performance_mode` hint (`1` caps short side to 480p) |
 | `lua_mods` | `0` / `1` | `1` | Load `libmegabonk_lua.so` for local Lua mods |
+| `lsfg` | `0` / `1` / `2` / `3` | `0` | Lossless Scaling Frame Gen (`0`=Off, `1`=`30->60`, `2`=`25->50`, `3`=`20->40`; also in Settings → Video) |
+| `lsfg_perf` | `0` / `1` | `1` | LSFG network (`1`=Performance, `0`=Quality) |
+| `lsfg_flow` | `1` / `2` / `4` | `4` | LSFG optical-flow scale divisor (`1/4` recommended for Switch) |
 | `vk_diag` | `0` / `1` | `0` | Extra diagnostics for the legacy Vulkan branch |
 | `trace_files` | `0` / `1` | `0` | Extra file I/O tracing |
 
@@ -183,8 +186,25 @@ make BACKEND=deko3d PGO=use -j4
 
 ---
 
+## 6. Optional: Lossless Scaling Frame Generation (`lsfg-deko3d`)
+
+`megabonk_nx` supports real **Lossless Scaling Frame Generation** (based on `lsfg-deko3d`, GPL-3.0-or-later, modeled on `StevensND/nfsmw-nx` and `celosia-nx`) with **on-Switch shader compilation**:
+
+1. Copy **your own legally purchased `Lossless.dll`** (supports both `<=3.2.2` SPIR-V and `3.3.0+` DXBC) to either:
+   - `sdmc:/switch/megabonk_nx/lsfg/Lossless.dll` (per-game), OR
+   - `sdmc:/config/lsfg/Lossless.dll` (shared folder across Switch LSFG ports/emulators).
+2. Open **Settings → Video → Lossless Scaling** in-game and select **`30 -> 60`**, **`25 -> 50`**, or **`20 -> 40`**.
+   - If `Lossless.dll` is not found, the row displays **`Not installed (put Lossless.dll in lsfg/)`** and stays Off.
+   - On first enable, the port compiles 25 Maxwell `.dksh` compute shaders in the background (~20–30 s on a dedicated 8 MB-stack thread, showing **`Compiling... (i/25)`**) and saves them to `lsfg/Cache/Deko3D/{Performance,Quality}/` for instant loading on future launches.
+   - Pre-built `Cache/Deko3D/{Performance,Quality}/` caches placed in `sdmc:/config/lsfg/` or `sdmc:/switch/megabonk_nx/lsfg/` are also auto-detected.
+
+> **Legal Notice:** Never redistribute `Lossless.dll` or compiled LSFG `.dksh` caches.
+
+---
+
 ## Credits & License
 - **Sole Contributor / Maintainer:** [BanhMi93P](https://github.com/BanhMi93P).
 - **Game & Android Port:** *Megabonk* & **OpenBonk** ([martin2844/OpenBonk](https://github.com/martin2844/OpenBonk)).
 - **Switch Wrapper & `deko3d` (`dkgles3`) Lineage:** [BanhMi93P/9dragons-nx](https://github.com/BanhMi93P/9dragons-nx), [BanhMi93P/fate-seeker-nx](https://github.com/BanhMi93P/fate-seeker-nx), [BanhMi93P/heros-adventure-nx](https://github.com/BanhMi93P/heros-adventure-nx), [BanhMi93P/wod-nx](https://github.com/BanhMi93P/wod-nx), [BanhMi93P/miside-nx](https://github.com/BanhMi93P/miside-nx), [LaLemniscata/sd2-nx](https://github.com/LaLemniscata/sd2-nx), [simplePsyduck/cwkingdom_nx](https://github.com/simplePsyduck/cwkingdom_nx), `cloverpit_nx`, and upstream `so-loader` by Andy Nguyen (TheFloW), fgsfds, and Rinnegatamante (MIT License — see [LICENSE](LICENSE)).
+- **Lossless Scaling Frame Generation (GPL-3.0-or-later):** `lsfg-deko3d` (PalindromicBreadLoaf), [StevensND/nfsmw-nx](https://github.com/StevensND/nfsmw-nx) (`lsfg_order.h`, `lsfg_dxbc` reference, Switch `uam` port), `celosia-nx` (lemasterxar5), `uam` (devkitPro), and `SPIRV-Cross` (KhronosGroup).
 - **Graphics & Runtime:** `libnx` (devkitPro), **`deko3d`** (`libdeko3d` + `uam`), and `switch-mesa` (legacy rollback).

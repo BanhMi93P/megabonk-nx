@@ -9,6 +9,7 @@
 #include "../config.h"
 #include "../error.h"
 #include "../libc_shim.h"
+#include "../lsfg/mb_lsfg.h"
 #include "../util.h"
 
 static inline void debug_log_commit(void) { debug_log_flush(); }
@@ -523,10 +524,10 @@ int dkgles_init(void) {
 
   DkQueueMaker qm;
   dkQueueMakerDefaults(&qm, g_dk.device);
-  qm.flags = DkQueueFlags_Graphics | DkQueueFlags_MediumPrio | DkQueueFlags_DisableZcull;
+  qm.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_MediumPrio | DkQueueFlags_DisableZcull;
   qm.commandMemorySize = 1024 * 1024;
   qm.flushThreshold = 128 * 1024;
-  qm.perWarpScratchMemorySize = 8192;
+  qm.perWarpScratchMemorySize = 65536;
   g_dk.queue = dkQueueCreate(&qm);
   if (!g_dk.queue) {
     fatal_error("deko3d init failed at dkQueueCreate\nLast dk error: %s",
@@ -755,6 +756,9 @@ int dkgles_init(void) {
 
   g_dk.initialized = 1;
 
+  mb_lsfg_configure(g_dk.device, g_dk.fb_w, g_dk.fb_h,
+                    g_dk.sc_images, g_dk.sc_views, DK_FB_COUNT);
+
   /* Load offline uam.exe .dksh shader pack */
   dkgles_load_shader_pack();
 
@@ -816,8 +820,12 @@ void dkgles_ensure_frame(void) {
   memset(g_dk.bound_tex_handle, 0, sizeof(g_dk.bound_tex_handle));
 
   if (!g_dk.sc_acquired) {
-    dk_check_queue_error("ensure_frame/pre_acquire");
-    g_dk.sc_slot = dkQueueAcquireImage(g_dk.queue, g_dk.swapchain);
+    g_dk.lsfg_rt_view = (const DkImageView *)mb_lsfg_begin_frame(
+        g_dk.queue, g_dk.swapchain, (uint32_t)g_dk.swap_interval);
+    if (!g_dk.lsfg_rt_view) {
+      dk_check_queue_error("ensure_frame/pre_acquire");
+      g_dk.sc_slot = dkQueueAcquireImage(g_dk.queue, g_dk.swapchain);
+    }
     g_dk.sc_acquired = 1;
   }
   bind_desc_sets();
@@ -905,27 +913,38 @@ EGLBoolean dk_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
   if (!g_dk.frame_active) dkgles_ensure_frame();
 
   int slot = g_dk.frame_slot;
-  dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Full, 0);
-  DkCmdList list = dkCmdBufFinishList(g_dk.cmdbuf);
-  dk_check_queue_error("swap/pre_submit");
-  __asm__ volatile("dsb sy" ::: "memory");
-  dkQueueSubmitCommands(g_dk.queue, list);
-  dkQueueSignalFence(g_dk.queue, &g_dk.frame_fences[slot], true);
-  g_frame_submitted[slot] = 1;
-  if (g_dk.frame_count < 2) {
-    dkQueueFlush(g_dk.queue);
-    DkResult wr = dkFenceWait(&g_dk.frame_fences[slot], 5000000000LL);
-    dk_check_queue_error("swap/boot_fence");
-    if (wr != DkResult_Success) {
-      fatal_error("deko3d GPU timeout (rc=%d) frame=%lu draws=%lu staging=%uKB\nLast op: %s\nLast err: %s",
-                  (int)wr, (unsigned long)g_dk.frame_count, (unsigned long)g_dk.draw_count,
-                  g_dk.staging_head >> 10,
-                  g_last_dk_op[0] ? g_last_dk_op : "(none)",
-                  g_last_dk_err[0] ? g_last_dk_err : "(none)");
+  if (g_dk.lsfg_rt_view) {
+    dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+    DkCmdList list = dkCmdBufFinishList(g_dk.cmdbuf);
+    dk_check_queue_error("swap/pre_submit_lsfg");
+    __asm__ volatile("dsb sy" ::: "memory");
+    dkQueueSubmitCommands(g_dk.queue, list);
+    mb_lsfg_submit_and_present(g_dk.queue, &g_dk.frame_fences[slot]);
+    g_frame_submitted[slot] = 1;
+    g_dk.lsfg_rt_view = NULL;
+  } else {
+    dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Full, 0);
+    DkCmdList list = dkCmdBufFinishList(g_dk.cmdbuf);
+    dk_check_queue_error("swap/pre_submit");
+    __asm__ volatile("dsb sy" ::: "memory");
+    dkQueueSubmitCommands(g_dk.queue, list);
+    dkQueueSignalFence(g_dk.queue, &g_dk.frame_fences[slot], true);
+    g_frame_submitted[slot] = 1;
+    if (g_dk.frame_count < 2) {
+      dkQueueFlush(g_dk.queue);
+      DkResult wr = dkFenceWait(&g_dk.frame_fences[slot], 5000000000LL);
+      dk_check_queue_error("swap/boot_fence");
+      if (wr != DkResult_Success) {
+        fatal_error("deko3d GPU timeout (rc=%d) frame=%lu draws=%lu staging=%uKB\nLast op: %s\nLast err: %s",
+                    (int)wr, (unsigned long)g_dk.frame_count, (unsigned long)g_dk.draw_count,
+                    g_dk.staging_head >> 10,
+                    g_last_dk_op[0] ? g_last_dk_op : "(none)",
+                    g_last_dk_err[0] ? g_last_dk_err : "(none)");
+      }
     }
+    dkQueuePresentImage(g_dk.queue, g_dk.swapchain, g_dk.sc_slot);
+    dkQueueFlush(g_dk.queue);
   }
-  dkQueuePresentImage(g_dk.queue, g_dk.swapchain, g_dk.sc_slot);
-  dkQueueFlush(g_dk.queue);
 
   if (g_dk.num_extra_cmdmem > 0) {
     dkQueueWaitIdle(g_dk.queue);
@@ -1014,7 +1033,7 @@ void dkgles_draw_overlay_begin(int fb_w, int fb_h) {
   if (!g_dk.initialized) return;
   dkgles_ensure_frame();
   g_dk.in_overlay = 1;
-  const DkImageView *cv = &g_dk.sc_views[g_dk.sc_slot];
+  const DkImageView *cv = g_dk.lsfg_rt_view ? g_dk.lsfg_rt_view : &g_dk.sc_views[g_dk.sc_slot];
   dkCmdBufBarrier(g_dk.cmdbuf, DkBarrier_Fragments, 0);
   dkCmdBufBindRenderTargets(g_dk.cmdbuf, &cv, 1, &g_dk.sc_depth_view);
   DkColorWriteState cws;
@@ -1047,6 +1066,8 @@ void dkgles_shutdown(void) {
   if (!g_dk.initialized) return;
   if (g_dk.lock_init) rmutexLock(&g_dk.lock);
   dkQueueWaitIdle(g_dk.queue);
+  mb_lsfg_shutdown();
+  g_dk.lsfg_rt_view = NULL;
   for (int s = 0; s < DK_FB_COUNT; s++) {
     drain_deferred_slot(s);
   }

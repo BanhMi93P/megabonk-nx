@@ -133,7 +133,7 @@ void dkgles_flush_rt(void) {
   int w = g_dk.fb_w, h = g_dk.fb_h;
 
   if (g_dk.cur_draw_fbo == 0) {
-    cvs[0] = &g_dk.sc_views[g_dk.sc_slot];
+    cvs[0] = g_dk.lsfg_rt_view ? g_dk.lsfg_rt_view : &g_dk.sc_views[g_dk.sc_slot];
     dv = &g_dk.sc_depth_view;
     nc = 1;
   } else if (g_dk.cur_draw_fbo < DK_MAX_FBOS && g_dk.fbos[g_dk.cur_draw_fbo].used) {
@@ -1000,7 +1000,9 @@ void dk_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLen
     return;
   }
   dkgles_ensure_frame();
-  const DkImageView *sv = (g_dk.cur_read_fbo == 0) ? &g_dk.sc_views[g_dk.sc_slot] : NULL;
+  const DkImageView *sv = (g_dk.cur_read_fbo == 0)
+                              ? (g_dk.lsfg_rt_view ? g_dk.lsfg_rt_view : &g_dk.sc_views[g_dk.sc_slot])
+                              : NULL;
   if (!sv && g_dk.cur_read_fbo < DK_MAX_FBOS && g_dk.fbos[g_dk.cur_read_fbo].used) {
     DkGlesFbo *f = &g_dk.fbos[g_dk.cur_read_fbo];
     if (f->color_id[0] > 0 && !f->color_is_rbo[0] && g_dk.textures[f->color_id[0]].has_storage)

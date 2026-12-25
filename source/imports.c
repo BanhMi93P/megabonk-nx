@@ -761,7 +761,15 @@ static EGLBoolean egl_SwapBuffers_log(EGLDisplay d, EGLSurface s) {
   if (!sd2_config.game_cursor)
     nxp_draw(); /* on-screen cursor overlay; saves/restores all GL state */
 #endif
+#ifdef MB_BACKEND_DEKO3D
+  {
+    extern int mb_lsfg_frame_active(void);
+    if (!mb_lsfg_frame_active())
+      mb_overlay_draw(screen_width, screen_height);
+  }
+#else
   mb_overlay_draw(screen_width, screen_height);
+#endif
   /* Present accounting across the frame-26 boundary. Everything so far measured
    * nativeRender as a whole; this narrows it to the present itself -- if the
    * last line in the log is "swap N enter" with no "ok", the console died inside

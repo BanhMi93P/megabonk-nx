@@ -37,6 +37,7 @@ FILE *__wrap_fopen(const char *path, const char *mode) {
 #include "diag.h"
 #include "config.h"
 #include "sd2_config.h"
+#include "lsfg/mb_lsfg.h"
 
 __attribute__((noinline)) void mb_pgo_dump_now(const char *reason) {
 #ifdef MB_PGO_GEN
@@ -294,6 +295,7 @@ int cp_boot_and_run(void) {
 
   debugPrintf("[boot] entering render loop (%dx%d target=%d fps oc=%d)\n",
               screen_width, screen_height, sd2_config.fps, sd2_config.oc_mode);
+  mb_lsfg_init(cp_game_root());
 
   int fast_frames = 0, boosted = 1;
   uint64_t frame_no = 0;
@@ -318,6 +320,8 @@ int cp_boot_and_run(void) {
     if ((frame_no % 60) == 0)
       android_native_update_mode();
     cp_time_tick();
+    if (frame_no >= 30 && (frame_no % 15) == 0)
+      mb_lsfg_menu_tick();
 
     cp_pump_input(fake_env, fake_unityplayer_thiz, U.injectEvent);
     cp_jni_rumble_tick();
@@ -375,7 +379,8 @@ int cp_boot_and_run(void) {
       frame_limit = game_frame_limit(game_settings_path, frame_limit);
       next_fps_update = frame_start + 1000000000ull;
     }
-    uint64_t target_ns = (1000000000ull + frame_limit - 1) / frame_limit;
+    int effective_limit = mb_lsfg_frame_limit(frame_limit);
+    uint64_t target_ns = (1000000000ull + effective_limit - 1) / effective_limit;
     uint64_t elapsed = now_ns() - frame_start;
     if (elapsed < target_ns)
       svcSleepThread(target_ns - elapsed);

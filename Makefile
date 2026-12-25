@@ -27,13 +27,15 @@ endif
 
 ifeq ($(BACKEND),deko3d)
   BUILD    := temp/build-deko3d
-  SOURCES  := source source/dkgles3
-  INCLUDES := source source/dkgles3
+  SOURCES  := source source/dkgles3 source/lsfg
+  INCLUDES := source source/dkgles3 source/lsfg
   DEFINES  += -DMB_BACKEND_DEKO3D=1
+  LSFG_LIBS := temp/libs-deko3d/liblsfg_deko3d.a temp/libs-deko3d/libspirv_cross.a temp/libs-deko3d/libuam.a
 else
   BUILD    := temp/build-mesa
   SOURCES  := source
   INCLUDES := source
+  LSFG_LIBS :=
 endif
 
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
@@ -62,7 +64,10 @@ CXXFLAGS += -fprofile-use -fprofile-dir=../pgo_data-$(BACKEND) -fprofile-prefix-
 endif
 
 ifeq ($(BACKEND),deko3d)
-LIBS := -lSDL2 -ldeko3d \
+LIBS := ../../temp/libs-deko3d/liblsfg_deko3d.a \
+        ../../temp/libs-deko3d/libspirv_cross.a \
+        ../../temp/libs-deko3d/libuam.a \
+        -lSDL2 -ldeko3d \
         -lpng -lbz2 -lzstd -lz -lnx -lm -lstdc++
 else
 LIBS := -lSDL2 -lEGL -lGLESv2 -lglapi -ldrm_nouveau \
@@ -84,21 +89,34 @@ SFILES   := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 export LD := $(CXX)
 export OFILES  := $(SFILES:.s=.o) $(CPPFILES:.cpp=.o) $(CFILES:.c=.o)
 export INCLUDE := $(foreach dir,$(INCLUDES),-I../../$(dir)) \
+                  -I../../thirdparty/lsfg-deko3d/include \
+                  -I../../thirdparty/uam \
+                  -I../../thirdparty/spirv-cross \
                   -I$(PORTLIBS)/include -I$(PORTLIBS)/include/SDL2 \
                   -I$(LIBNX)/include -I.
 export LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 
-.PHONY: all clean
-all: $(BUILD)
+.PHONY: all clean distclean lsfg-libs
+all: $(BUILD) lsfg-libs
 	@$(MAKE) --no-print-directory -C $(BUILD) -f ../../Makefile
+lsfg-libs:
+ifeq ($(BACKEND),deko3d)
+	@if [ ! -f temp/libs-deko3d/liblsfg_deko3d.a ] || [ ! -f temp/libs-deko3d/libspirv_cross.a ] || [ ! -f temp/libs-deko3d/libuam.a ]; then \
+		$(MAKE) --no-print-directory -f thirdparty/lsfg_libs.mk; \
+	fi
+endif
 $(BUILD):
 	@mkdir -p $@
 clean:
 	@rm -fr $(BUILD) temp/$(TARGET).nro temp/$(TARGET).nacp temp/$(TARGET).elf megabonk_nx/$(TARGET).nro
+distclean: clean
+	@rm -fr temp/libs-deko3d
 else
 DEPENDS := $(OFILES:.o=.d)
 NROFLAGS := --icon=$(APP_ICON) --nacp=$(OUTPUT).nacp
 all : $(OUTPUT).nro
+lsfg_dxbc.o lsfg_prepare.o mb_lsfg.o: CXXFLAGS := $(filter-out -std=gnu++17,$(CXXFLAGS)) -std=gnu++20
+lsfg_translate.o: CXXFLAGS := $(filter-out -std=gnu++17 -fno-exceptions,$(CXXFLAGS)) -std=gnu++20 -fexceptions
 $(OUTPUT).nacp: ../../Makefile
 	@nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" $@ $(NACPFLAGS)
 	@for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do printf 'B\xc3\xa1nh M\xc3\xac\0\0\0\0' | dd of=$@ bs=1 seek=$$((i*768+512)) conv=notrunc 2>/dev/null; done

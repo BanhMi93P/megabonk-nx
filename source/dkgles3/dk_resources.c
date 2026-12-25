@@ -1888,7 +1888,7 @@ void dk_glInvalidateFramebuffer(GLenum target, GLsizei n, const GLenum *att) { (
 static const DkImageView *get_fbo_color_view(GLuint fid, int *out_w, int *out_h) {
   if (fid == 0) {
     *out_w = g_dk.fb_w; *out_h = g_dk.fb_h;
-    return &g_dk.sc_views[g_dk.sc_slot];
+    return g_dk.lsfg_rt_view ? g_dk.lsfg_rt_view : &g_dk.sc_views[g_dk.sc_slot];
   }
   if (fid >= DK_MAX_FBOS || !g_dk.fbos[fid].used) return NULL;
   DkGlesFbo *f = &g_dk.fbos[fid];

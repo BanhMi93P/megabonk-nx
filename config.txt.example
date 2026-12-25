@@ -23,3 +23,8 @@ show_fps=1
 low_perf=0
 # Load libmegabonk_lua.so for local Lua mods (1=on, 0=off)
 lua_mods=1
+# Lossless Scaling Frame Generation (requires user Lossless.dll in lsfg/)
+# lsfg: 0=Off, 1=30->60, 2=25->50, 3=20->40 | lsfg_perf: 1=Performance, 0=Quality | lsfg_flow: 1,2,4
+lsfg=0
+lsfg_perf=1
+lsfg_flow=4
